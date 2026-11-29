@@ -357,6 +357,7 @@ class AppContainer(val appContext: Context) {
                 // 硬件直通会把未解码的数据直接交给音频硬件，绕过解码器；强制软解时一并关掉。
                 playbackController.setAudioOffloadEnabled(s.audioOffloadEnabled && !s.forceSoftwareDecoding)
                 playbackController.forceSoftwareDecoding = s.forceSoftwareDecoding
+                playbackController.gainEnabled = s.gainEnabled
                 downloadStore.configuredRoot = s.customDownloadDir?.let { java.io.File(it) }
                 downloadStore.downloadTreeUri = s.customDownloadTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
                 // 第二十六轮：sourceManager / downloadCoordinator 的初始化（OkHttp、

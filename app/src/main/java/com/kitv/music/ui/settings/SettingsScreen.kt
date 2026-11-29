@@ -269,17 +269,20 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         }
 
         Section("内置音量") {
-            // 第二十五轮：增益固定开（约 +6dB），开关撤掉。直通开着时增益还是被绕过，
-            // 在这里直接说出来。
+            // 第四十轮（1.0.10）：增益改成 +3dB 并加开关（Yang 2026-11-30）。
+            // 直通开着时增益还是被绕过，在这里直接说出来。
+            ToggleRow("内置音量增益（+3dB）", settings.gainEnabled) {
+                scope.launch { appContainer.settingsStore.update { it.copy(gainEnabled = !it.gainEnabled) } }
+            }
             Text(
-                "内置增益固定开启（约 +6dB，带防破音软限幅），不改电视系统音量；与均衡器互不冲突。硬件直通开启时不生效。",
+                "内置增益 +3dB（带防破音软限幅），不改电视系统音量；与均衡器互不冲突。硬件直通开启时不生效。",
                 color = AppColors.TextMuted,
                 fontSize = 11.sp,
             )
             if (settings.audioOffloadEnabled) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "硬件直通已开启：音频走硬件直通，内置增益（固定 +6dB）不生效。关闭直通后增益自动生效。",
+                    "硬件直通已开启：音频走硬件直通，内置增益不生效。关闭直通后增益自动生效。",
                     color = AppColors.Warning,
                     fontSize = 11.sp,
                 )
@@ -823,9 +826,10 @@ private fun importFromUrl(scope: kotlinx.coroutines.CoroutineScope, url: String,
 }
 
 /**
- * 检查更新: auto-checks GitHub once on open, then drives the whole download → install flow
- * inline. State lives in [com.kitv.music.playback.update.UpdateManager] so leaving and
- * re-entering Settings resumes wherever it was (e.g. keeps a "有新版本" result).
+ * 检查更新: 只在用户点按钮时查（第四十轮改手动，2026-11-30：进设置页不再自动查），
+ * then drives the whole download → install flow inline. State lives in
+ * [com.kitv.music.playback.update.UpdateManager] so leaving and re-entering Settings
+ * resumes wherever it was (e.g. keeps a "有新版本" result).
  */
 @Composable
 private fun UpdateSection() {
@@ -836,14 +840,10 @@ private fun UpdateSection() {
     // Check + download run on the process-lived appScope (not a composable scope) so leaving
     // Settings mid-flight doesn't cancel them — the StateFlow keeps progressing and the UI
     // re-attaches to wherever it got to when the user comes back.
-    // Auto-check once — only from a clean Idle so re-entering Settings doesn't re-hit GitHub.
-    LaunchedEffect(Unit) {
-        if (mgr.state.value is UpdateState.Idle) appContainer.appScope.launch { mgr.check() }
-    }
     // Note: auto-launching the installer on download-complete is handled globally in RootScreen.
 
     Section("检查更新") {
-        Text("当前版本 v${mgr.currentVersion}", color = AppColors.TextSecondary, fontSize = 13.sp)
+        Text("当前版本 v${mgr.currentVersion}（${mgr.flavorLabel}）", color = AppColors.TextSecondary, fontSize = 13.sp)
 
         // Status line — plain text, no focusable, so it can freely swap per state.
         when (val s = state) {

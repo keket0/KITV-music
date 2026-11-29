@@ -45,6 +45,9 @@ data class Settings(
     /** 强制软件解码（音频）。部分电视、盒子的硬件解码器会闪退或没声音，开启后只用系统软件解码器，
      *  同时关闭硬件直通。默认关闭。 */
     val forceSoftwareDecoding: Boolean = false,
+    /** 内置音量增益（第四十轮，1.0.10）：+3dB（×1.4125），带防破音软限幅。默认开；
+     *  关了就是纯直通、不加增益。硬件直通开着时增益被绕过、不生效。 */
+    val gainEnabled: Boolean = true,
     val showLyricTranslation: Boolean = true,
     val lyricSize: LyricSize = LyricSize.STANDARD,
     val vinylColor: VinylColor = VinylColor.GREEN,

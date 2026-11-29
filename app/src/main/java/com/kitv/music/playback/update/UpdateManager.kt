@@ -53,6 +53,12 @@ class UpdateManager(
         appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
     }.getOrNull() ?: "?"
 
+    /** 本机是电视正式版还是手机-平板正式版：按包名区分（电视 com.kitv.music，
+     *  手机/平板 com.kitv.music.mobile），与发版 flavor 一致。本项目没开
+     *  BuildConfig 生成，所以不用 BuildConfig.FLAVOR。 */
+    val flavorLabel: String
+        get() = if (appContext.packageName == "com.kitv.music.mobile") "手机-平板正式版" else "电视正式版"
+
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 

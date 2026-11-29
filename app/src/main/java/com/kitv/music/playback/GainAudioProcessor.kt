@@ -10,7 +10,7 @@ import kotlin.math.tanh
 
 /**
  * Media3 [androidx.media3.common.audio.AudioProcessor] that adds a fixed built-in gain
- * (~+6 dB) to the PCM stream.
+ * (~+3 dB) to the PCM stream.
  *
  * Curve (2026-11-26, 替代原来的全程 tanh 软限幅)：线性增益 + 只在接近满幅处才接管的
  * 软顶 —— 输入 |x·gain| ≤ 0.85 时输出就是 x·gain（一点压缩、一点谐波都没有），超过
@@ -64,9 +64,13 @@ import kotlin.math.tanh
  */
 class GainAudioProcessor : BaseAudioProcessor() {
 
-    /** +6 dB ≈ ×1.9953. Plain var now: the gain is a fixed multiplier — the old
-     *  tanh-normalisation factor is gone with the old curve (see [limitGain]). */
-    var gain: Float = GAIN_DB_6
+    /** +3 dB ≈ ×1.4125. Plain var now: the gain is a fixed multiplier — the old
+     *  tanh-normalisation factor is gone with the old curve (see [limitGain]).
+     *  第四十轮（1.0.10）：+6 dB → +3 dB（Yang 2026-11-30：内置音量从 6 改为 3，
+     *  并加开关）。2026-11-27 也曾降到 +3 dB（+6 dB 下响的段被膝点压、听感忽大
+     *  忽小），2026-11-28 Yang 点选改回 +6 dB，这次又改回 +3 dB——现在有开关了，
+     *  不想要可以直接关。 */
+    var gain: Float = GAIN_DB_3
 
     /** Off ⇒ pure pass-through (bytes copied unchanged). */
     @Volatile var enabled: Boolean = true
@@ -195,7 +199,7 @@ class GainAudioProcessor : BaseAudioProcessor() {
     }
 
     private companion object {
-        const val GAIN_DB_6 = 1.9953f // 10^(6/20)
+        const val GAIN_DB_3 = 1.4125f // 10^(3/20)
         /** Output level where the soft ceiling starts: |x·gain| ≤ 0.85 is pure linear gain. */
         const val KNEE = 0.85
         const val INT24_MAX = 8388607 // 2^23 - 1

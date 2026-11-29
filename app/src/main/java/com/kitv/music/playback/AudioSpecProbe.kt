@@ -18,10 +18,14 @@ import java.io.InputStream
  *  - Local file: seek+read directly.
  *  - Parse by magic:
  *      `fLaC`  → FLAC STREAMINFO bit-unpack
+ *      `OggS`  → Vorbis ID header (sample rate + nominal bitrate) / OpusHead
+ *                (input sample rate) / FLAC-in-OGG STREAMINFO
+ *      `ftyp`  → MP4/M4A box walk to the mp4a sample entry (sample rate) + esds bitrate
+ *      ADTS    → AAC frame header (sample rate + frame length → bitrate)
  *      `ID3`   → skip ID3v2 tag (length syncsafe), fetch from `10+size` if it overshoots the
  *                64 KB buffer, then continue at the next MPEG sync
  *      anything starting with `0xFF 0xEx` → bare MP3 sync scan
- *  - Anything else (m4a, encrypted .mgg, …) → return null, never throw.
+ *  - Anything else (encrypted .mgg, …) → return null, never throw.
  *
  * UI surfaces the result only on success; failures are silently logged.
  *
@@ -168,9 +172,9 @@ class AudioSpecProbe(private val http: OkHttpClient) {
         b[4] == 'f'.code.toByte() && b[5] == 't'.code.toByte() &&
         b[6] == 'y'.code.toByte() && b[7] == 'p'.code.toByte()
 
-    /** 裸 AAC ADTS：0xFF 0xF1 / 0xFF 0xF9。 */
+    /** 裸 AAC ADTS：0xFF 0xF1 / 0xFF 0xF9（无 CRC），0xFF 0xF0 / 0xFF 0xF8（有 CRC）。 */
     private fun isAdts(b: ByteArray) = b.size >= 2 &&
-        b[0] == 0xFF.toByte() && (b[1].toInt() and 0xFF) in setOf(0xF1, 0xF9)
+        b[0] == 0xFF.toByte() && (b[1].toInt() and 0xFF) in setOf(0xF0, 0xF1, 0xF8, 0xF9)
 
     private fun isMpegSyncAt(b: ByteArray, at: Int) = b.size > at + 1 &&
         b[at] == 0xFF.toByte() && (b[at + 1].toInt() and 0xE0) == 0xE0
@@ -356,6 +360,14 @@ class AudioSpecProbe(private val http: OkHttpClient) {
         ) {
             return parseFlac(buf)
         }
+        // OGG ("OggS"): Vorbis / Opus / FLAC-in-OGG — first page's ID header.
+        if (isOgg(buf)) return parseOgg(buf)
+        // M4A/MP4 ("ftyp" at offset 4): walk boxes to the mp4a sample entry.
+        if (isFtyp(buf)) return parseMp4(buf)
+        // ADTS AAC (0xFF 0xF1/0xF9, 0xF0/0xF8 with CRC): scan for a frame header.
+        // Check before the MP3 scan: ADTS sync bytes also match the 0xFF 0xEx shape
+        // but are not Layer-III, so parseMpegSync would skip them and return null.
+        parseAdts(buf, 0)?.let { return it }
         // ID3v2 tag: "ID3" + 2-byte version + 1-byte flags + 4-byte syncsafe size at offset 6-9.
         if (buf.size >= 10 && buf[0] == 'I'.code.toByte() && buf[1] == 'D'.code.toByte() &&
             buf[2] == '3'.code.toByte()
@@ -396,6 +408,242 @@ class AudioSpecProbe(private val http: OkHttpClient) {
         val bitsPerSample = (((packed ushr 36) and 0x1F) + 1).toInt() // 5 bits + 1
         if (sampleRate <= 0 || bitsPerSample <= 0) return null
         return AudioSpec(codec = "FLAC", sampleRate = sampleRate, bitsPerSample = bitsPerSample)
+    }
+
+    // MARK: - OGG / ADTS / MP4 (第三十九轮：探头认 OGG、AAC、M4A) ---------------------------
+
+    /**
+     * OGG container: the first page's first packet is the codec ID header.
+     * Page header: "OggS"(4) + version(1) + type(1) + granule(8) + serial(4) +
+     * sequence(4) + CRC(4) + segment count (1 byte at offset 26) + segment table.
+     * Packet data starts at 27 + segment count; segments of 255 bytes continue.
+     */
+    private fun parseOgg(buf: ByteArray): AudioSpec? {
+        if (buf.size < 28) return null
+        val segCount = buf[26].toInt() and 0xFF
+        if (27 + segCount > buf.size) return null
+        val dataOff = 27 + segCount
+        var packetLen = 0
+        var segIdx = 0
+        while (segIdx < segCount) {
+            val segLen = buf[27 + segIdx].toInt() and 0xFF
+            packetLen += segLen
+            segIdx++
+            if (segLen < 255) break
+        }
+        if (packetLen <= 0 || dataOff + packetLen > buf.size) return null
+        val pkt = buf.copyOfRange(dataOff, dataOff + packetLen)
+        // Vorbis: 0x01 "vorbis" + version(4 LE) + channels(1) + sampleRate(4 LE) +
+        // bitrate_max(4 LE) + bitrate_nominal(4 LE) + bitrate_min(4 LE).
+        if (pkt.size >= 24 && pkt[0] == 0x01.toByte() && pktStartsWith(pkt, 1, "vorbis")) {
+            val sampleRate = readLe32(pkt, 12)
+            if (sampleRate <= 0) return null
+            val nominal = readLe32(pkt, 20)
+            val kbps = if (nominal > 0) nominal / 1000 else null
+            return AudioSpec(codec = "Vorbis", sampleRate = sampleRate, bitrateKbps = kbps)
+        }
+        // Opus: "OpusHead" + version(1) + channels(1) + preSkip(2 LE) + inputSampleRate(4 LE).
+        // No bitrate in the header — Opus is variable-bitrate by design.
+        if (pkt.size >= 19 && pktStartsWith(pkt, 0, "OpusHead")) {
+            val sampleRate = readLe32(pkt, 12)
+            if (sampleRate <= 0) return null
+            return AudioSpec(codec = "Opus", sampleRate = sampleRate)
+        }
+        // FLAC in OGG: "fLaC" + STREAMINFO body (34 bytes); the packed sample-rate /
+        // bits value sits at packet offset 4 + 10 = 14 (no block header in OGG mapping).
+        if (pkt.size >= 22 && pkt[0] == 'f'.code.toByte() && pkt[1] == 'L'.code.toByte() &&
+            pkt[2] == 'a'.code.toByte() && pkt[3] == 'C'.code.toByte()
+        ) {
+            var packed = 0L
+            for (i in 0 until 8) packed = (packed shl 8) or (pkt[14 + i].toLong() and 0xFF)
+            val sampleRate = ((packed ushr 44) and 0xFFFFF).toInt()
+            val bits = (((packed ushr 36) and 0x1F) + 1).toInt()
+            if (sampleRate <= 0 || bits <= 0) return null
+            return AudioSpec(codec = "FLAC", sampleRate = sampleRate, bitsPerSample = bits)
+        }
+        return null
+    }
+
+    private fun pktStartsWith(pkt: ByteArray, off: Int, s: String): Boolean {
+        if (off + s.length > pkt.size) return false
+        for (i in s.indices) if (pkt[off + i] != s[i].code.toByte()) return false
+        return true
+    }
+
+    /**
+     * ADTS AAC: scan for a frame sync (0xFF 0xF1/0xF9, 0xF0/0xF8 with CRC), parse the
+     * sampling-frequency index and the 13-bit frame length. Each frame carries 1024
+     * samples, so bitrate = frameLength * 8 * sampleRate / 1024.
+     */
+    private fun parseAdts(buf: ByteArray, fromOffset: Int): AudioSpec? {
+        val end = minOf(buf.size - 7, fromOffset + 8192)
+        for (i in fromOffset..end) {
+            if (buf[i] != 0xFF.toByte()) continue
+            val b1 = buf[i + 1].toInt() and 0xFF
+            if (b1 !in setOf(0xF0, 0xF1, 0xF8, 0xF9)) continue
+            val b2 = buf[i + 2].toInt() and 0xFF
+            val rateIdx = (b2 shr 2) and 0x0F
+            val sampleRate = ADTS_RATES.getOrNull(rateIdx) ?: continue
+            if (sampleRate <= 0) continue
+            val b3 = buf[i + 3].toInt() and 0xFF
+            val b4 = buf[i + 4].toInt() and 0xFF
+            val b5 = buf[i + 5].toInt() and 0xFF
+            val frameLen = ((b3 and 0x03) shl 11) or (b4 shl 3) or (b5 shr 5)
+            if (frameLen < 7) continue
+            val kbps = (frameLen.toLong() * 8 * sampleRate / 1024 / 1000).toInt()
+            if (kbps <= 0) continue
+            return AudioSpec(codec = "AAC", sampleRate = sampleRate, bitrateKbps = kbps)
+        }
+        return null
+    }
+
+    /**
+     * MP4/M4A: walk boxes moov → trak → mdia → minf → stbl → stsd → mp4a sample entry
+     * (sample rate is a 16.16 fixed-point BE32 at entry+32), then the esds child box for
+     * avgBitrate. Only works when moov is in the fetched head (faststart files put it
+     * first); moov-at-end files return null (unknown → play as-is, never block).
+     */
+    private fun parseMp4(buf: ByteArray): AudioSpec? {
+        val moov = findBox(buf, 0, buf.size, "moov") ?: return null
+        val trak = findBox(buf, moov.contentOff, moov.end, "trak") ?: return null
+        val mdia = findBox(buf, trak.contentOff, trak.end, "mdia") ?: return null
+        val minf = findBox(buf, mdia.contentOff, mdia.end, "minf") ?: return null
+        val stbl = findBox(buf, minf.contentOff, minf.end, "stbl") ?: return null
+        val stsd = findBox(buf, stbl.contentOff, stbl.end, "stsd") ?: return null
+        // stsd content: version/flags (4) + entry_count (4), then the first sample entry.
+        if (stsd.contentOff + 8 + 8 > stsd.end) return null
+        val entryOff = stsd.contentOff + 8
+        val entrySize = readBe32(buf, entryOff)
+        if (entrySize < 36 || entryOff + entrySize > stsd.end) return null
+        if (!typeIs(buf, entryOff, "mp4a")) return null
+        val sampleRate = (readBe32(buf, entryOff + 32).toLong() ushr 16).toInt()
+        if (sampleRate <= 0) return null
+        val bitrateKbps = findEsdsBitrate(buf, entryOff + 36, entryOff + entrySize)
+        return AudioSpec(codec = "AAC", sampleRate = sampleRate, bitrateKbps = bitrateKbps)
+    }
+
+    private data class Box(val contentOff: Int, val end: Int)
+
+    /** Walk sequential boxes in [from, end); return the first box of [type]. */
+    private fun findBox(buf: ByteArray, from: Int, end: Int, type: String): Box? {
+        var off = from
+        var guard = 0
+        while (off + 8 <= end && guard++ < 64) {
+            val size = readBe32(buf, off)
+            val headerSize: Int
+            val boxEnd: Int
+            when {
+                size == 1 -> {
+                    // 64-bit largesize follows the 8-byte header.
+                    if (off + 16 > end) return null
+                    val large = readBe64(buf, off + 8)
+                    if (large < 16 || large > Int.MAX_VALUE) return null
+                    headerSize = 16
+                    boxEnd = off + large.toInt()
+                }
+                size == 0 -> {
+                    // Box extends to the end of its parent.
+                    headerSize = 8
+                    boxEnd = end
+                }
+                size >= 8 -> {
+                    headerSize = 8
+                    boxEnd = off + size
+                }
+                else -> return null
+            }
+            if (boxEnd > end || boxEnd <= off) return null
+            if (typeIs(buf, off, type)) return Box(off + headerSize, boxEnd)
+            off = boxEnd
+        }
+        return null
+    }
+
+    private fun typeIs(b: ByteArray, off: Int, type: String): Boolean {
+        if (off + 8 > b.size) return false
+        return b[off + 4] == type[0].code.toByte() && b[off + 5] == type[1].code.toByte() &&
+            b[off + 6] == type[2].code.toByte() && b[off + 7] == type[3].code.toByte()
+    }
+
+    /** Find the esds box inside an mp4a entry and read its avgBitrate (fallback maxBitrate). */
+    private fun findEsdsBitrate(buf: ByteArray, from: Int, end: Int): Int? {
+        // Scan for the literal "esds" type; the box size sits 4 bytes before it.
+        // (mp4a child boxes are not always at a fixed offset — QuickTime v1 entries
+        // have extra fields before them — so scan instead of assuming a position.)
+        var p = from
+        while (p + 4 <= end) {
+            if (buf[p] == 'e'.code.toByte() && buf[p + 1] == 's'.code.toByte() &&
+                buf[p + 2] == 'd'.code.toByte() && buf[p + 3] == 's'.code.toByte()
+            ) {
+                val boxStart = p - 4
+                if (boxStart >= from) {
+                    val size = readBe32(buf, boxStart)
+                    if (size >= 12 && boxStart + size <= end) {
+                        parseEsdsBitrate(buf, boxStart + 8, boxStart + size)?.let { return it }
+                    }
+                }
+            }
+            p++
+        }
+        return null
+    }
+
+    /**
+     * esds content after the 8-byte box header: version/flags (4), then TLV descriptors.
+     * The DecoderConfigDescriptor (tag 0x04) carries maxBitrate then avgBitrate (4 bytes
+     * each, after objectType/streamType/bufferSizeDB). It nests inside ES_Descriptor
+     * (tag 0x03), so descend one level.
+     */
+    private fun parseEsdsBitrate(buf: ByteArray, from: Int, end: Int): Int? {
+        return findDecoderConfigBitrate(buf, from + 4, end, 0)
+    }
+
+    private fun findDecoderConfigBitrate(buf: ByteArray, from: Int, end: Int, depth: Int): Int? {
+        if (depth > 4) return null
+        var pos = from
+        var guard = 0
+        while (pos + 2 <= end && guard++ < 16) {
+            val tag = buf[pos].toInt() and 0xFF
+            pos++
+            // Variable-length size: 7 bits per byte, high bit set = more bytes.
+            var len = 0
+            var lenBytes = 0
+            while (pos < end && lenBytes < 4) {
+                val b = buf[pos].toInt() and 0xFF
+                pos++
+                lenBytes++
+                len = (len shl 7) or (b and 0x7F)
+                if (b and 0x80 == 0) break
+            }
+            if (len < 0 || pos + len > end) return null
+            if (tag == 0x04) {
+                if (len < 13) return null
+                val max = readBe32(buf, pos + 5)
+                val avg = readBe32(buf, pos + 9)
+                val bps = if (avg > 0) avg else max
+                return if (bps > 0) (bps / 1000).toInt() else null
+            }
+            // ES_Descriptor (0x03) body: ES_ID(2) + flags(1), then child descriptors.
+            if (tag == 0x03) {
+                findDecoderConfigBitrate(buf, pos + 3, pos + len, depth + 1)?.let { return it }
+            }
+            pos += len
+        }
+        return null
+    }
+
+    private fun readLe32(b: ByteArray, off: Int): Int =
+        (b[off].toInt() and 0xFF) or ((b[off + 1].toInt() and 0xFF) shl 8) or
+        ((b[off + 2].toInt() and 0xFF) shl 16) or ((b[off + 3].toInt() and 0xFF) shl 24)
+
+    private fun readBe32(b: ByteArray, off: Int): Int =
+        ((b[off].toInt() and 0xFF) shl 24) or ((b[off + 1].toInt() and 0xFF) shl 16) or
+        ((b[off + 2].toInt() and 0xFF) shl 8) or (b[off + 3].toInt() and 0xFF)
+
+    private fun readBe64(b: ByteArray, off: Int): Long {
+        var v = 0L
+        for (i in 0 until 8) v = (v shl 8) or (b[off + i].toLong() and 0xFF)
+        return v
     }
 
     private fun parseMpegSync(buf: ByteArray, fromOffset: Int): AudioSpec? {
@@ -461,5 +709,11 @@ class AudioSpecProbe(private val http: OkHttpClient) {
         private val MPEG1_RATES = intArrayOf(44100, 48000, 32000)
         private val MPEG2_RATES = intArrayOf(22050, 24000, 16000)
         private val MPEG2_5_RATES = intArrayOf(11025, 12000, 8000)
+
+        // ADTS sampling-frequency index → Hz (MPEG-4 Audio); 13–15 reserved/escape → 0.
+        private val ADTS_RATES = intArrayOf(
+            96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050,
+            16000, 12000, 11025, 8000, 7350, 0, 0, 0,
+        )
     }
 }

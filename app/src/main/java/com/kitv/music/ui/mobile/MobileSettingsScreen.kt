@@ -34,7 +34,6 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -157,14 +156,17 @@ fun MobileSettingsScreen(modifier: Modifier = Modifier) {
             }
 
             SettingSection("音频") {
-                // 第二十五轮：增益固定开（约 +6dB），开关撤掉。
+                // 第四十轮（1.0.10）：增益改成 +3dB 并加开关（Yang 2026-11-30）。
+                SwitchRow("内置音量增益（+3dB）", settings.gainEnabled) {
+                    scope.launch { appContainer.settingsStore.update { it.copy(gainEnabled = !it.gainEnabled) } }
+                }
                 SwitchRow("Hi-Res 硬件直通（播放无损闪退时请关闭）", settings.audioOffloadEnabled) {
                     scope.launch { appContainer.settingsStore.update { it.copy(audioOffloadEnabled = !it.audioOffloadEnabled) } }
                 }
                 SwitchRow("强制软件解码（播放闪退或没声音时请开启）", settings.forceSoftwareDecoding) {
                     scope.launch { appContainer.settingsStore.update { it.copy(forceSoftwareDecoding = !it.forceSoftwareDecoding) } }
                 }
-                Text("内置增益固定开启（约 +6dB）；硬件直通默认关闭，直通开着时增益不生效。", fontSize = 12.sp, color = AppColors.TextMuted)
+                Text("内置增益 +3dB；硬件直通默认关闭，直通开着时增益不生效。", fontSize = 12.sp, color = AppColors.TextMuted)
             }
 
             SettingSection("歌词") {
@@ -398,11 +400,9 @@ private fun MobileUpdateSection() {
     val mgr = appContainer.updateManager
     val state by mgr.state.collectAsState()
 
-    LaunchedEffect(Unit) {
-        if (mgr.state.value is UpdateState.Idle) appContainer.appScope.launch { mgr.check() }
-    }
+    // 第四十轮（1.0.10）：改手动——进设置页不再自动查，只在用户点下面的按钮时才查。
 
-    Text("当前版本 v${mgr.currentVersion}", color = AppColors.TextSecondary, fontSize = 13.sp)
+    Text("当前版本 v${mgr.currentVersion}（${mgr.flavorLabel}）", color = AppColors.TextSecondary, fontSize = 13.sp)
     when (val s = state) {
         is UpdateState.Checking -> Text("正在检查更新…", color = AppColors.TextMuted, fontSize = 13.sp)
         is UpdateState.UpToDate -> Text("已是最新版本", color = AppColors.BrandPrimary, fontSize = 13.sp)

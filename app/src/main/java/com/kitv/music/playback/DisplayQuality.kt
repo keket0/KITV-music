@@ -24,6 +24,11 @@ fun displayQuality(claimed: Quality?, spec: AudioSpec?): Quality? {
 
 private fun computeCeiling(claimed: Quality, spec: AudioSpec): Quality? = when (spec.codec) {
     "MP3" -> if ((spec.bitrateKbps ?: 0) >= 256) Quality.K320 else Quality.K128
+    // 有损编码永远到不了无损档：实测码率 ≥256k 是高品 320k，否则标准 128k。
+    // 码率量不到（Opus 头里没有、M4A 没 esds）时只封顶到高品 320k，不猜更低——
+    // 没量到的不硬降档，只拦住“谎报 Hi-Res”。（第三十九轮：探头认 OGG/AAC/M4A。）
+    "Vorbis", "AAC" -> if ((spec.bitrateKbps ?: 256) >= 256) Quality.K320 else Quality.K128
+    "Opus" -> Quality.K320
     "FLAC" -> {
         val bits = spec.bitsPerSample ?: 16
         when {

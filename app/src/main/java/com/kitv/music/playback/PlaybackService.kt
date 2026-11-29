@@ -51,6 +51,7 @@ class PlaybackService : MediaSessionService() {
     companion object {
         /** 主进程 → :playback 的自定义命令（SessionCommand.customAction）。 */
         const val CMD_SET_FORCE_SOFTWARE_DECODING = "com.kitv.music.playback.SET_FORCE_SOFTWARE_DECODING"
+        const val CMD_SET_GAIN_ENABLED = "com.kitv.music.playback.SET_GAIN_ENABLED"
         const val CMD_REGISTER_LEVEL_MESSENGER = "com.kitv.music.playback.REGISTER_LEVEL_MESSENGER"
 
         /** 命令参数：开关值 / 音量 Messenger。 */
@@ -68,9 +69,9 @@ class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private var player: ExoPlayer? = null
-    /** 增益（第二十五轮）：固定开、约 +6dB，没有开关也没有命令。GainAudioProcessor
-     *  默认就是开的（见 [GainAudioProcessor.enabled]），建播放器时直接挂进音频链，
-     *  不用等主进程发什么值——撤开关不能断线，增益一直开。 */
+    /** 增益（第四十轮，1.0.10）：+3dB，有开关。GainAudioProcessor 默认就是开的
+     *  （见 [GainAudioProcessor.enabled]），建播放器时直接挂进音频链；主进程把
+     *  设置里的开关值用自定义命令发过来（[CMD_SET_GAIN_ENABLED]），重建连接时重发。 */
     private lateinit var gainProcessor: GainAudioProcessor
     private lateinit var levelProcessor: AudioLevelProcessor
 
@@ -88,9 +89,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        // 第二十五轮：增益固定开——GainAudioProcessor 默认就是开的，直接建出来
-        // 挂进音频链，不用等命令。enabled 在这里不显式设，免得留一条“值从哪来”
-        // 的断线。
+        // 增益默认开（+3dB）——GainAudioProcessor 默认就是开的，直接建出来
+        // 挂进音频链；开关值主进程连上时会用自定义命令发过来。
         gainProcessor = GainAudioProcessor()
         levelProcessor = AudioLevelProcessor { level -> sendLevel(level) }
         // 建播放器（第十六轮：这里绝不能抛错杀掉 Service——启动闪退的头号嫌疑就是
@@ -128,7 +128,7 @@ class PlaybackService : MediaSessionService() {
             }
         } ?: return
         player = exoPlayer
-        // 第二十轮：记下建播放器时的音频实况（增益固定开、直通模式）。直通开着时
+        // 第二十轮：记下建播放器时的音频实况（增益开关、直通模式）。直通开着时
         // 解码器永远不会初始化（音频走 DSP），那时这条就是唯一的音频证据。
         runCatching { recordAudioState(null) }
         // 记下实际在解码的解码器名（FFmpeg 叫 "ffmpeg"，平台叫 c2.android.* 等）：
@@ -192,7 +192,7 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    /** 主进程发来的自定义命令：强制软件解码、注册音量 Messenger。 */
+    /** 主进程发来的自定义命令：强制软件解码、增益开关、注册音量 Messenger。 */
     private inner class SessionCallback : MediaSession.Callback {
         @Suppress("DEPRECATION")
         override fun onCustomCommand(
@@ -207,6 +207,13 @@ class PlaybackService : MediaSessionService() {
                     val changed = next != forceSoftwareDecoding
                     forceSoftwareDecoding = next
                     Log.d(TAG, "force software decoding=$forceSoftwareDecoding (applies to next track)")
+                    if (changed) runCatching { recordAudioState(lastAudioStateDecoder) }
+                }
+                CMD_SET_GAIN_ENABLED -> {
+                    val next = args.getBoolean(ARG_ENABLED, true)
+                    val changed = next != gainProcessor.enabled
+                    gainProcessor.enabled = next
+                    Log.d(TAG, "gain enabled=$next")
                     if (changed) runCatching { recordAudioState(lastAudioStateDecoder) }
                 }
                 CMD_REGISTER_LEVEL_MESSENGER -> {
@@ -231,8 +238,8 @@ class PlaybackService : MediaSessionService() {
 
     /**
      * 把当前音频实况写进诊断（第二十轮）：直通模式、实际在用的解码器、增益处理器
-     * 处理过的采样数。增益是固定开的（第二十五轮），这里只记“固定开”——增益
-     * 没效果时，看采样数是不是在涨、直通是不是开着，就能定性。
+     * 处理过的采样数。增益有开关（第四十轮，1.0.10），这里记开关状态——增益
+     * 没效果时，看采样数是不是在涨、开关是不是开着、直通是不是开着，就能定性。
      */
     private fun recordAudioState(decoder: String?) {
         val offloadMode = player?.trackSelectionParameters?.audioOffloadPreferences?.audioOffloadMode
@@ -240,7 +247,7 @@ class PlaybackService : MediaSessionService() {
             TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
         ) "开" else "关"
         val detail = buildString {
-            appendLine("增益：固定开（约 +6dB）")
+            appendLine("增益：${if (gainProcessor.enabled) "开（+3dB）" else "关"}")
             appendLine("硬件直通：$offload")
             appendLine("强制软解：${if (forceSoftwareDecoding) "开" else "关"}")
             appendLine("解码器：${decoder ?: "（还没解码）"}")
@@ -317,7 +324,7 @@ class PlaybackService : MediaSessionService() {
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .setAudioProcessorChain(
                         // Order matters: level meter first (measures pre-gain),
-                        // gain second (soft-limited +6 dB, see GainAudioProcessor).
+                        // gain second (soft-limited +3 dB, see GainAudioProcessor).
                         DefaultAudioSink.DefaultAudioProcessorChain(levelProcessor, gainProcessor),
                     )
                     .build()
@@ -378,8 +385,7 @@ class PlaybackService : MediaSessionService() {
             // handleAudioFocus = false（2026-11-26）：之前开着时，系统 / 别的 App 一抢音频焦点，
             // ExoPlayer 就把音量压到约 20%（ducking），焦点回来再恢复——同一首歌里音量
             // 一会儿有一会儿没有、反复切好几次，听着就像增益在来回开关。增益本身在代码
-            // 里没有任何中途重置的路径（播放器只建一次、换源一首只换一次、增益固定开
-            // 没有开关可拨），所以这条反复压音量的路只能是焦点 ducking。关掉它：同一首歌
+            // 里没有任何中途重置的路径（播放器只建一次、换源一首只换一次、增益开关只响应用户点按），所以这条反复压音量的路只能是焦点 ducking。关掉它：同一首歌
             // 从头到尾音量只由固定增益决定。代价：别的 App 放音频时音乐不再自动让路
             // （不会暂停 / 压低），要停得手动按一下——电视上没电话，这点可以接受。
             .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ false)
