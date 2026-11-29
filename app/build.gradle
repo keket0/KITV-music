@@ -13,16 +13,16 @@ if (releasePropsFile.exists()) {
 }
 
 android {
-    namespace "com.walkman.tv"
+    namespace "com.kitv.music"
     compileSdk rootProject.ext.compileSdkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
 
     defaultConfig {
-        applicationId "com.walkman.tv"
+        applicationId "com.kitv.music"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 5
-        versionName "1.0.4"
+        versionCode 9
+        versionName "1.0.8"
         // No abiFilters here on purpose — the `splits.abi` block below drives which ABIs are
         // included. We drop x86 (no TV hardware ships on that ABI) and keep arm64-v8a /
         // armeabi-v7a / x86_64 (the Android TV emulator).
@@ -30,15 +30,15 @@ android {
 
     flavorDimensions "device"
     productFlavors {
-        // 电视版：包名不变，和以前一样。手机版：另起包名 com.walkman.tv.mobile，
+        // 电视版包名 com.kitv.music，手机版另起包名 com.kitv.music.mobile，
         // 才能和电视版装在同一台设备上共存（平板也用手机版）。
         tv {
             dimension "device"
-            applicationId "com.walkman.tv"
+            applicationId "com.kitv.music"
         }
         mobile {
             dimension "device"
-            applicationId "com.walkman.tv.mobile"
+            applicationId "com.kitv.music.mobile"
         }
     }
 

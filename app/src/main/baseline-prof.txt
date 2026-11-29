@@ -8,47 +8,47 @@
 # （如 TracksDetailOverlay.kt → TracksDetailOverlayKt）。
 
 # --- App 启动入口 ---
-Lcom/walkman/tv/App;
-Lcom/walkman/tv/MainActivity;
-Lcom/walkman/tv/di/AppContainer;
-Lcom/walkman/tv/di/CrashDiagnostics;
-Lcom/walkman/tv/di/LocalServer;
+Lcom/kitv/music/App;
+Lcom/kitv/music/MainActivity;
+Lcom/kitv/music/di/AppContainer;
+Lcom/kitv/music/di/CrashDiagnostics;
+Lcom/kitv/music/di/LocalServer;
 
 # --- 播放（主进程控制器 + :playback 服务） ---
-Lcom/walkman/tv/playback/PlaybackController;
-Lcom/walkman/tv/playback/PlaybackService;
-Lcom/walkman/tv/playback/LyricsFetcher;
-Lcom/walkman/tv/playback/AudioSpecProbe;
-Lcom/walkman/tv/playback/download/DownloadCoordinator;
+Lcom/kitv/music/playback/PlaybackController;
+Lcom/kitv/music/playback/PlaybackService;
+Lcom/kitv/music/playback/LyricsFetcher;
+Lcom/kitv/music/playback/AudioSpecProbe;
+Lcom/kitv/music/playback/download/DownloadCoordinator;
 
 # --- 音源 / 歌单数据层 ---
-Lcom/walkman/tv/source/SourceManager;
-Lcom/walkman/tv/source/catalog/CatalogHttp;
-Lcom/walkman/tv/source/catalog/Catalogs;
-Lcom/walkman/tv/source/catalog/Artists;
+Lcom/kitv/music/source/SourceManager;
+Lcom/kitv/music/source/catalog/CatalogHttp;
+Lcom/kitv/music/source/catalog/Catalogs;
+Lcom/kitv/music/source/catalog/Artists;
 
 # --- 本地存储 ---
-Lcom/walkman/tv/data/store/SettingsStore;
-Lcom/walkman/tv/data/store/LibraryStore;
-Lcom/walkman/tv/data/store/JsonStore;
-Lcom/walkman/tv/data/store/PlaybackSnapshotStore;
-Lcom/walkman/tv/data/store/DownloadStore;
-Lcom/walkman/tv/data/store/SearchHistoryStore;
-Lcom/walkman/tv/data/store/ScriptStore;
-Lcom/walkman/tv/data/store/CoverCache;
-Lcom/walkman/tv/data/store/LocalFolderStore;
-Lcom/walkman/tv/data/sync/SyncPeerStore;
-Lcom/walkman/tv/ui/recommend/HomeStore;
+Lcom/kitv/music/data/store/SettingsStore;
+Lcom/kitv/music/data/store/LibraryStore;
+Lcom/kitv/music/data/store/JsonStore;
+Lcom/kitv/music/data/store/PlaybackSnapshotStore;
+Lcom/kitv/music/data/store/DownloadStore;
+Lcom/kitv/music/data/store/SearchHistoryStore;
+Lcom/kitv/music/data/store/ScriptStore;
+Lcom/kitv/music/data/store/CoverCache;
+Lcom/kitv/music/data/store/LocalFolderStore;
+Lcom/kitv/music/data/sync/SyncPeerStore;
+Lcom/kitv/music/ui/recommend/HomeStore;
 
 # --- 首页 / 歌单 / 详情 UI（Composable 在 Kt 类里） ---
-Lcom/walkman/tv/ui/RootScreenKt;
-Lcom/walkman/tv/ui/recommend/RecommendScreenKt;
-Lcom/walkman/tv/ui/songlist/SonglistScreenKt;
-Lcom/walkman/tv/ui/components/TrackRowKt;
-Lcom/walkman/tv/ui/components/TvPillKt;
-Lcom/walkman/tv/ui/components/TracksDetailOverlayKt;
-Lcom/walkman/tv/ui/theme/ThemeKt;
-Lcom/walkman/tv/ui/theme/ColorKt;
+Lcom/kitv/music/ui/RootScreenKt;
+Lcom/kitv/music/ui/recommend/RecommendScreenKt;
+Lcom/kitv/music/ui/songlist/SonglistScreenKt;
+Lcom/kitv/music/ui/components/TrackRowKt;
+Lcom/kitv/music/ui/components/TvPillKt;
+Lcom/kitv/music/ui/components/TracksDetailOverlayKt;
+Lcom/kitv/music/ui/theme/ThemeKt;
+Lcom/kitv/music/ui/theme/ColorKt;
 
 # --- AndroidX 启动入口（Compose 运行时 + Activity） ---
 Landroidx/activity/ComponentActivity;

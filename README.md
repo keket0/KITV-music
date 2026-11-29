@@ -159,7 +159,7 @@
 ## 📦 项目结构
 
 ```
-app/src/main/java/com/walkman/tv/
+app/src/main/java/com/kitv/music/
 ├── App.kt / MainActivity.kt          应用入口（QuickJSLoader + bootstrap）
 ├── di/                               AppContainer（手写 DI）/ LocalServer（扫码输入）/ AppEvents
 ├── data/model                        Track / SourceID / Quality / Playlist / Songlist / Downloads …
@@ -220,7 +220,7 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 改动只做风格，不改功能与音源逻辑：
 - 主题由纯暗色改成 QQ 音乐风浅色：底色 `#F4F6F4`、白卡片、品牌绿 `#00C168`、当前歌词深绿 `#00A656`、遥控焦点绿描边（`ui/theme/Color.kt`、`ui/theme/Theme.kt`、`res/values/colors.xml`）。
 - 播放器封面背景由黑色遮罩改成白色遮罩，封面占位底改成淡绿；黑胶盘面配色、推荐横幅、二维码白底等装饰性颜色保持原样。
-- 应用改名 KITV音乐（`app_name`、顶栏、手机助手页、退出提示等处原“随便听”均已改名；包名仍为 `com.walkman.tv`）。
+- 应用改名 KITV音乐（`app_name`、顶栏、手机助手页、退出提示等处原“随便听”均已改名；包名已改为 `com.kitv.music`）。
 - 版本号改为 `1.0.0`（versionCode 1），App 内“检查更新”改为查本仓库 `florakiki/walkman-tv` 的 releases，不再去上游。
 
 ## 📄 License
