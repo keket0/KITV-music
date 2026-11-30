@@ -71,6 +71,7 @@ fun TopNav(
     onSelect: (NavSection) -> Unit,
     modifier: Modifier = Modifier,
     recommendFocusRequester: FocusRequester? = null,
+    settingsFocusRequester: FocusRequester? = null,
     nowPlayingTitle: String? = null,
     nowPlayingIsPlaying: Boolean = false,
     onOpenPlayer: () -> Unit = {},
@@ -96,7 +97,9 @@ fun TopNav(
             NavItem("歌单", active == NavSection.Songlist) { onSelect(NavSection.Songlist) }
             NavItem("我的列表", active == NavSection.Library) { onSelect(NavSection.Library) }
             NavItem("搜索", active == NavSection.Search, icon = Icons.Filled.Search) { onSelect(NavSection.Search) }
-            NavItemIconOnly(Icons.Filled.Settings, active == NavSection.Settings, contentDescription = "设置") {
+            // 2026-11-30（1.0.13）：设置页最上面一行按上要落在设置 tab 上（以前空间
+            // 搜索会落在最近的别的 tab 上、再按「下」回不去），所以设置齿轮也挂 FocusRequester。
+            NavItemIconOnly(Icons.Filled.Settings, active == NavSection.Settings, contentDescription = "设置", focusRequester = settingsFocusRequester) {
                 onSelect(NavSection.Settings)
             }
         }
@@ -195,10 +198,12 @@ private fun NavItemIconOnly(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,
     contentDescription: String,
+    focusRequester: FocusRequester? = null,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
+        modifier = if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier,
         shape = ClickableSurfaceDefaults.shape(shape = CircleShape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = Color.Transparent,

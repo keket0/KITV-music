@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.util.Log
+import com.kitv.music.di.getLanIp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +26,9 @@ class NsdSyncDiscovery(context: Context) {
     val discovered: StateFlow<List<DiscoveredPeer>> = _discovered.asStateFlow()
 
     private var registeredName: String? = null
+    // 2026-11-30（1.0.13）：广播出去的本机端口。名字过滤在注册完成前拦不住自己
+    // （registeredName 还是 null），解析时再按本机 IP+端口拦一次。
+    private var advertisedPort: Int? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var discovering = false
@@ -32,6 +36,7 @@ class NsdSyncDiscovery(context: Context) {
     /** 对外广播本机同步服务（App 启动后调一次；端口是 LocalServer 的实际绑定端口）。 */
     fun advertise(port: Int, deviceName: String) {
         if (registrationListener != null) return
+        advertisedPort = port
         val info = NsdServiceInfo().apply {
             serviceName = deviceName
             serviceType = SERVICE_TYPE
@@ -82,6 +87,9 @@ class NsdSyncDiscovery(context: Context) {
                         override fun onServiceResolved(info: NsdServiceInfo) {
                             val host = info.host?.hostAddress
                             if (host == null) return
+                            // 自己：解析出来的就是本机 IP+广播端口（名字过滤在注册完成前
+                            // 拦不住），别把自己列进发现列表。
+                            if (advertisedPort != null && host == getLanIp() && info.port == advertisedPort) return
                             val peer = DiscoveredPeer(info.serviceName, host, info.port)
                             _discovered.value = (_discovered.value.filter { it.id != peer.id } + peer)
                         }

@@ -49,6 +49,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.tv.material3.Text
 import com.kitv.music.ui.components.TopNav
+import com.kitv.music.ui.components.rememberOverlayFocusRestore
 import com.kitv.music.di.CrashDiagnostics
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -77,6 +78,12 @@ fun RootScreen(modifier: Modifier = Modifier) {
     var showPlayer by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     val recommendFocus = remember { FocusRequester() }
+    // 2026-11-30（1.0.13）：设置页顶栏往返专用。settingsTabFocus 是顶栏设置 tab
+    // 的确定入口（设置页最上面一行按上落在这里）；settingsFocusRestore 记住设置页
+    // 最上面一行上次落过焦点的那一项，顶栏按「下」直接送回去（空间搜索从顶栏下来
+    // 落点不可靠：从“我的列表”按下来回不到设置页、卡在顶栏）。
+    val settingsTabFocus = remember { FocusRequester() }
+    val settingsFocusRestore = rememberOverlayFocusRestore()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -179,11 +186,21 @@ fun RootScreen(modifier: Modifier = Modifier) {
                 Modifier.onPreviewKeyEvent { e ->
                     if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     if (e.key != Key.DirectionDown) return@onPreviewKeyEvent false
-                    val entry = appContainer.events.topOverlayEntry ?: return@onPreviewKeyEvent false
-                    runCatching { entry.focuser.requestFocus() }
-                    if (entry.isFocused()) return@onPreviewKeyEvent true
-                    scope.launch { entry.retry?.invoke() }
-                    true
+                    appContainer.events.topOverlayEntry?.let { entry ->
+                        runCatching { entry.focuser.requestFocus() }
+                        if (entry.isFocused()) return@onPreviewKeyEvent true
+                        scope.launch { entry.retry?.invoke() }
+                        return@onPreviewKeyEvent true
+                    }
+                    // 设置页按下（1.0.13）：没浮层时，顶栏按「下」回到设置页刚才离开的
+                    // 那一行。同步送（tryFocusSync）成了就吃掉；没记过（刚进设置页还
+                    // 没在里面落过焦点）或送失败就放行，走原来的空间搜索——宁可落点
+                    // 不准，也不吃掉按键卡住。
+                    if (section == NavSection.Settings) {
+                        val key = settingsFocusRestore.lastFocusedKey
+                        if (key != null && settingsFocusRestore.tryFocusSync(key)) return@onPreviewKeyEvent true
+                    }
+                    false
                 },
             ) {
                 TopNav(
@@ -199,6 +216,7 @@ fun RootScreen(modifier: Modifier = Modifier) {
                         }
                     },
                     recommendFocusRequester = recommendFocus,
+                    settingsFocusRequester = settingsTabFocus,
                     nowPlayingTitle = navBits.title,
                     nowPlayingIsPlaying = navBits.isPlaying,
                     onOpenPlayer = { showPlayer = true },
@@ -226,7 +244,7 @@ fun RootScreen(modifier: Modifier = Modifier) {
                         NavSection.Leaderboard -> LeaderboardScreen(onOpenPlayer = openPlayer)
                         NavSection.Songlist -> SonglistScreen(onOpenPlayer = openPlayer)
                         NavSection.Library -> LibraryScreen(onOpenPlayer = openPlayer)
-                        NavSection.Settings -> SettingsScreen()
+                        NavSection.Settings -> SettingsScreen(focusRestore = settingsFocusRestore, topBarFocusRequester = settingsTabFocus)
                     }
                 }
                 }
@@ -250,8 +268,15 @@ fun RootScreen(modifier: Modifier = Modifier) {
 
         if (showExitDialog) {
             ExitConfirmDialog(
-                onCancel = { showExitDialog = false },
-                onConfirm = {
+                onDismiss = { showExitDialog = false },
+                onBackground = {
+                    // 1.0.15 后台播放：只把任务退到后台，不停音乐、不杀进程。播放器在
+                    // :playback 独立进程的前台服务里（播的时候有媒体通知 + wake lock），
+                    // 继续播；回来时界面按原来规矩回到首页（ON_STOP 清理）。
+                    showExitDialog = false
+                    (context as? Activity)?.moveTaskToBack(true)
+                },
+                onExit = {
                     // Cleanly shut down before the process dies, otherwise ExoPlayer keeps
                     // the audio focus / surfaces and we hear playback after Activity.finish.
                     // Snapshot the playback state to disk *before* killing the process so the
@@ -268,59 +293,61 @@ fun RootScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ExitConfirmDialog(onCancel: () -> Unit, onConfirm: () -> Unit) {
-    // Initial focus goes to '取消' so an accidental OK doesn't quit the app.
-    val cancelFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
+private fun ExitConfirmDialog(
+    onDismiss: () -> Unit,
+    onBackground: () -> Unit,
+    onExit: () -> Unit,
+) {
+    // 1.0.15（Yang 2026-11-30）：退出时二选一——“后台播放” / “退出”，不再是取消 / 确定。
+    // 初始焦点落在“后台播放”——安全的默认项，误按确认也不会把 App 关了。
+    // 按返回键关框 = 取消（Dialog 的 onDismissRequest），什么都不做。
+    val backgroundFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { backgroundFocus.requestFocus() } }
 
     Dialog(
-        onDismissRequest = onCancel,
+        onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Column(
             modifier = Modifier
-                .width(360.dp)
+                .width(480.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(AppColors.BgPanel)
-                .padding(horizontal = 24.dp, vertical = 22.dp),
-            // Title + subtitle left-aligned (the default Start) so they sit flush with the
-            // dialog padding edge. Pairing centred text with right-aligned actions felt
-            // unbalanced; this matches the standard "body left, actions right" dialog pattern.
+                .padding(horizontal = 28.dp, vertical = 24.dp),
         ) {
             Text(
                 text = "退出应用",
                 color = AppColors.TextPrimary,
-                fontSize = 18.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             Text(
-                text = "确定要退出KITV音乐吗？",
+                text = "选“后台播放”，音乐继续播，应用退到后台；选“退出”，音乐停止并关闭应用。",
                 color = AppColors.TextSecondary,
-                fontSize = 14.sp,
+                fontSize = 16.sp,
             )
-            Spacer(Modifier.height(22.dp))
-            // Both buttons right-aligned, 取消 immediately to the left of 确定 with a small gap.
-            // Standard TV dialog footer pattern: actions hug the trailing edge so D-pad Right
-            // from anywhere in the dialog body lands on the action row predictably.
+            Spacer(Modifier.height(24.dp))
+            // 两个大按钮并排，方向键左右选、确认键定。后台播放是绿（继续播），退出是红（破坏性动作）。
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
             ) {
                 TvPill(
-                    onClick = onCancel,
-                    focusRequester = cancelFocus,
-                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 10.dp),
+                    onClick = onBackground,
+                    focusRequester = backgroundFocus,
+                    selected = true,
+                    contentPadding = PaddingValues(horizontal = 32.dp, vertical = 14.dp),
                 ) {
-                    Text("取消", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("后台播放", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
                 TvPill(
-                    onClick = onConfirm,
+                    onClick = onExit,
                     selected = true,
-                    accent = AppColors.Danger,  // 红色基调 — 让破坏性动作从「OK 绿」里拽出来
-                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 10.dp),
+                    accent = AppColors.Danger,
+                    contentPadding = PaddingValues(horizontal = 32.dp, vertical = 14.dp),
                 ) {
-                    Text("确定", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("退出", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

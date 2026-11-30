@@ -8,11 +8,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -20,8 +24,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -44,6 +52,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalContext
 import android.os.Build
 import android.os.Environment
@@ -77,25 +86,43 @@ import com.kitv.music.di.CrashDiagnostics
 import com.kitv.music.di.getLanIp
 import com.kitv.music.ui.appContainer
 import com.kitv.music.ui.components.QrDialog
+import com.kitv.music.ui.components.OverlayFocusRestore
+import com.kitv.music.ui.components.rememberOverlayFocusRestore
 import com.kitv.music.ui.components.TvFocusable
 import com.kitv.music.ui.components.TvPill
 import com.kitv.music.ui.components.TvTextFieldHost
 import com.kitv.music.ui.theme.AppColors
 import com.kitv.music.playback.update.UpdateState
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-fun SettingsScreen(modifier: Modifier = Modifier) {
+fun SettingsScreen(
+    modifier: Modifier = Modifier,
+    // 1.0.13：顶栏往返专用。focusRestore 记住设置页最上面一行上次落过焦点的项，
+    // 顶栏按「下」直接送回去；topBarFocusRequester 是顶栏设置 tab 的确定入口，
+    // 最上面一行按上落在这里（不走空间搜索、不落到别的 tab 上）。
+    focusRestore: OverlayFocusRestore = rememberOverlayFocusRestore(),
+    topBarFocusRequester: FocusRequester? = null,
+) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val importFocus = remember { FocusRequester() }
+    // 1.0.16 第 2 件：顶行获焦后把页面滚到最顶（ScrollState 提到这里，顶行直接 scrollTo(0)）。
+    // 1.0.15 为什么没起作用：bringIntoViewOnFocusModifier 只把胶囊行本身带进视野——行
+    // 已经贴着上沿可见时它就是个空操作，永远滚不到卡片头（“播放 / 播放音质”标题）露出
+    // 来的位置；再加上 80ms 后 hasFocus 门，用户连按上跳顶栏那一下就把请求整个跳过了。
+    // 所以向下拉到底、再向上拉回顶部时，顶行一直贴在上沿被切掉、顶栏焦点也不显示。
+    val settingsScroll = rememberScrollState()
+    val topLeftBring = scrollToTopOnFocusModifier(settingsScroll)
+    val topRightBring = scrollToTopOnFocusModifier(settingsScroll)
     val settings by appContainer.settingsStore.settings.collectAsState()
     val scripts by appContainer.scriptStore.scripts.collectAsState()
     var url by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
     var showQr by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showSonglistImport by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<com.kitv.music.data.model.UserScript?>(null) }
 
     // System file picker (SAF) for .js scripts.
@@ -198,21 +225,47 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
         }
     }
 
+    // 设置页两栏排版（1.0.12）：16 个设置按同类分 6 张卡片，左右两栏一屏看完；
+    // 左栏播放/显示/下载，右栏歌单/音源/关于。每栏一个 focusGroup：上下键在栏里走、
+    // 左右键换栏。只改排版，功能和设置项一个不动；说明文字只留显示当前状态的那几行。
+    // 高度预算：1080p 电视内容区约 650dp，两栏各约 640dp；超出的动态内容（多脚本、
+    // 发现的同步设备）靠 verticalScroll 兜底。
     Column(
-        modifier = modifier.fillMaxSize().padding(top = 8.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = modifier.fillMaxSize().padding(top = 8.dp).verticalScroll(settingsScroll),
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // 左栏：播放 / 显示 / 下载
+            Column(
+                modifier = Modifier.weight(1f).focusGroup(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GroupCard("播放") {
         Section("播放音质") {
             // 8 tiers including extended (hires/atmos/master) — wrap so they fit on any TV width.
             // Each pill carries a small icon to make the tier intent scannable in one glance.
             androidx.compose.foundation.layout.FlowRow(
+                modifier = topLeftBring,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Quality.orderedHighToLow.reversed().forEach { q ->
+                // 1.0.13：最上面一行按上进顶栏（focusProperties.up → 设置 tab），下面
+                // 的行走栏内空间搜索。FlowRow 在这栏宽约 616dp 时第一行放 5 个胶囊
+                // （标准 128k / 高品 320k / 无损 FLAC / Hi-Res 24bit / Hi-Res 高解析），
+                // 所以 index < 5 的挂 up；多挂/少挂一个只影响落点是设置 tab 还是
+                // 别的 tab，按「下」回来都走 focusRestore，不会卡住。
+                // focusRestore.modifierFor 记下这一行，顶栏按「下」送回同一项。
+                Quality.orderedHighToLow.reversed().forEachIndexed { index, q ->
                     TvPill(
                         onClick = { scope.launch { appContainer.settingsStore.update { it.copy(preferredQuality = q) } } },
                         selected = settings.preferredQuality == q,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = focusRestore.modifierFor("quality:${q.name}")
+                            .let { m ->
+                                if (index < 5) m.focusProperties { topBarFocusRequester?.let { up = it } } else m
+                            },
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             androidx.tv.material3.Icon(
@@ -246,6 +299,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                             }
                         },
                         selected = active,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text(src.displayName, fontSize = 13.sp)
                     }
@@ -253,29 +307,26 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        Section("内置直连兜底") {
-            ToggleRow("脚本失败时尝试内置直连（kw/wy）", settings.fallbackEnabled) {
+        // 开关两两并排（1.0.12 两栏压高度）：直连兜底/硬件直通、强制软件解码/音量增益。
+        // 上下顺序保持 1.0.11（直连兜底、硬件直通、强制软件解码、音量增益），只改排版。
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HalfToggle("直连兜底", settings.fallbackEnabled, Modifier.weight(1f)) {
                 scope.launch { appContainer.settingsStore.update { it.copy(fallbackEnabled = !it.fallbackEnabled) } }
             }
-        }
-
-        Section("音频解码") {
-            ToggleRow("Hi-Res 硬件直通（播放无损闪退时请关闭）", settings.audioOffloadEnabled) {
+            HalfToggle("硬件直通", settings.audioOffloadEnabled, Modifier.weight(1f)) {
                 scope.launch { appContainer.settingsStore.update { it.copy(audioOffloadEnabled = !it.audioOffloadEnabled) } }
             }
-            ToggleRow("强制软件解码（播放闪退或没声音时请开启，下一首起生效）", settings.forceSoftwareDecoding) {
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HalfToggle("强制软件解码", settings.forceSoftwareDecoding, Modifier.weight(1f)) {
                 scope.launch { appContainer.settingsStore.update { it.copy(forceSoftwareDecoding = !it.forceSoftwareDecoding) } }
             }
-        }
-
-        Section("内置音量") {
-            // 第四十轮（1.0.10）：增益改成 +3dB 并加开关（Yang 2026-11-30）。
-            // 直通开着时增益还是被绕过，在这里直接说出来。
-            ToggleRow("内置音量增益（+3dB）", settings.gainEnabled) {
+            HalfToggle("音量增益 +3dB", settings.gainEnabled, Modifier.weight(1f)) {
                 scope.launch { appContainer.settingsStore.update { it.copy(gainEnabled = !it.gainEnabled) } }
             }
+        }
             Text(
-                "内置增益 +3dB（带防破音软限幅），不改电视系统音量；与均衡器互不冲突。硬件直通开启时不生效。",
+                "内置增益 +3dB，不改电视系统音量；硬件直通开启时不生效。",
                 color = AppColors.TextMuted,
                 fontSize = 11.sp,
             )
@@ -289,9 +340,36 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        Section("歌词翻译") {
-            ToggleRow("显示歌词翻译（外语歌有翻译时在每句下方显示）", settings.showLyricTranslation) {
+                GroupCard("显示") {
+        // 播放页样式放显示卡最上面（1.0.18）：1.0.17 它在显示卡最底下（歌词大小后面），
+        // Yang 在设置里找不到旧版；挪到最上面，进显示卡一眼就能看见。方封面那个胶囊
+        // 叫“方封面（旧版）”，就是他要找的旧版。
+        Section("播放页样式") {
+            // 三个胶囊（白底海报 / 方封面（旧版）/ 写实黑胶机）：用 FlowRow，窄了自动换行，别挤出去。
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                com.kitv.music.data.store.PlayerStyle.entries.forEach { style ->
+                    TvPill(
+                        onClick = { scope.launch { appContainer.settingsStore.update { it.copy(playerStyle = style) } } },
+                        selected = settings.playerStyle == style,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(style.label, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+
+        // 歌词翻译和控件自动隐藏并排（1.0.12 压高度；原来 1.0.11 的播放界面说明收掉，
+        // 标签本身已经说清楚了）。
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HalfToggle("歌词翻译", settings.showLyricTranslation, Modifier.weight(1f)) {
                 scope.launch { appContainer.settingsStore.update { it.copy(showLyricTranslation = !it.showLyricTranslation) } }
+            }
+            HalfToggle("控件自动隐藏", settings.autoHidePlayerControls, Modifier.weight(1f)) {
+                scope.launch { appContainer.settingsStore.update { it.copy(autoHidePlayerControls = !it.autoHidePlayerControls) } }
             }
         }
 
@@ -301,6 +379,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                     TvPill(
                         onClick = { scope.launch { appContainer.settingsStore.update { it.copy(lyricSize = size) } } },
                         selected = settings.lyricSize == size,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text(size.label, fontSize = 13.sp)
                     }
@@ -308,18 +387,8 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        Section("播放界面") {
-            ToggleRow("播放控件自动隐藏", settings.autoHidePlayerControls) {
-                scope.launch { appContainer.settingsStore.update { it.copy(autoHidePlayerControls = !it.autoHidePlayerControls) } }
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "开启后，播放页 5 秒无操作自动隐藏进度条和播放按钮，按方向键或确认键重新显示。",
-                color = AppColors.TextMuted,
-                fontSize = 11.sp,
-            )
-        }
-
+                }
+                GroupCard("下载") {
         Section("下载目录") {
             val roots = remember { appContainer.downloadStore.availableRoots() }
             val treeUriStr = settings.customDownloadTreeUri
@@ -352,6 +421,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                             }
                         },
                         selected = !usingTree && path == currentPath,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text(opt.label, fontSize = 13.sp)
                     }
@@ -360,6 +430,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                 TvPill(
                     onClick = { openDownloadPicker() },
                     selected = usingTree || usingCustomFolder,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text("选择其他文件夹…", fontSize = 13.sp)
                 }
@@ -385,103 +456,47 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                 color = AppColors.TextMuted,
                 fontSize = 11.sp,
             )
-            Text(
-                if (usingTree || usingCustomFolder) {
-                    "下载会保存到你选的文件夹（可被文件管理器/其它应用浏览）。切换目录只影响之后的下载。"
-                } else {
-                    "存储卷目录在应用专属空间（卸载会清除、不易在文件管理器看到）；想存到可见位置请点「选择其他文件夹」。切换只影响之后的下载，已下载的仍可正常播放。"
-                },
-                color = AppColors.TextMuted,
-                fontSize = 11.sp,
-            )
         }
 
-        Section("下载并发数") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                (1..6).forEach { n ->
-                    TvPill(
-                        onClick = { scope.launch { appContainer.settingsStore.update { it.copy(maxConcurrentDownloads = n) } } },
-                        selected = settings.maxConcurrentDownloads == n,
-                    ) {
-                        Text("$n", fontSize = 13.sp)
-                    }
+        // 并发数胶囊和批量下载开关并一行（1.0.12）：这一行是左栏最底下一行，
+        // 6 个胶囊和开关都挂 down = Cancel，按到底就停住，不会串到右栏。
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text("并发数", color = AppColors.TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            (1..6).forEach { n ->
+                TvPill(
+                    onClick = { scope.launch { appContainer.settingsStore.update { it.copy(maxConcurrentDownloads = n) } } },
+                    selected = settings.maxConcurrentDownloads == n,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.focusProperties { down = FocusRequester.Cancel },
+                ) {
+                    Text("$n", fontSize = 13.sp)
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "同时下载的最大歌曲数（批量下载时排队，越大越快但越占带宽）。默认 3。",
-                color = AppColors.TextMuted,
-                fontSize = 11.sp,
-            )
-        }
-
-        Section("批量下载") {
-            ToggleRow("已下载的也按新音质重下", settings.redownloadOnQualityChange) {
+            HalfToggle(
+                "已下载也按新音质重下",
+                settings.redownloadOnQualityChange,
+                Modifier.weight(1f).focusProperties { down = FocusRequester.Cancel },
+            ) {
                 scope.launch { appContainer.settingsStore.update { it.copy(redownloadOnQualityChange = !it.redownloadOnQualityChange) } }
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "开启后，对歌单「下载全部」时，已下载但音质与所选不同的歌会按新音质重新下载（如 128k 升级到 FLAC）；关闭则一律跳过已下载。默认开启。",
-                color = AppColors.TextMuted,
-                fontSize = 11.sp,
-            )
         }
 
-        Section("歌单备份") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TvPill(
-                    onClick = {
-                        scope.launch {
-                            status = "正在导出…"
-                            val result = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    val json = appContainer.libraryStore.exportBackupJson()
-                                    val stamp = java.text.SimpleDateFormat(
-                                        "yyyyMMdd-HHmmss", java.util.Locale.US,
-                                    ).format(java.util.Date())
-                                    val file = java.io.File(
-                                        appContainer.downloadStore.downloadRoot,
-                                        "kitv-music-backup-$stamp.json",
-                                    )
-                                    file.writeText(json)
-                                    file.absolutePath
-                                }
-                            }
-                            status = result.fold(
-                                { "备份已导出：$it" },
-                                { "导出失败：${it.message}" },
-                            )
-                        }
-                    },
-                    selected = true,
-                ) { Text("备份歌单", fontSize = 14.sp) }
-                TvPill(
-                    onClick = {
-                        runCatching {
-                            backupPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
-                        }.onFailure { status = "未找到可用的文件选择器" }
-                    },
-                    selected = true,
-                ) { Text("恢复歌单", fontSize = 14.sp) }
+                }
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "备份：把「我喜欢的」、播放历史和自建歌单导出成一个 JSON 文件，存在下载目录；换电视、重装后用「恢复歌单」选那个文件导回来。",
-                color = AppColors.TextMuted,
-                fontSize = 11.sp,
-            )
-            status?.let { Text(it, color = AppColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
-        }
-
-        SyncSection()
-
+            // 右栏：音源 / 歌单 / 关于（1.0.16：两张卡整个对调，Yang 2026-11-30 点选；音源卡在上、歌单卡在下，每张卡里的东西全跟着走）
+            Column(
+                modifier = Modifier.weight(1f).focusGroup(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GroupCard("音源") {
         Section("自定义音源") {
-            Text(
-                "粘贴 URL 自动远程拉取；直接粘贴脚本则按 JS 代码导入；或上传 .js 文件；扫码可在手机/电脑操作。",
-                color = AppColors.TextMuted,
-                fontSize = 12.sp,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // 1.0.16：这行是右栏顶行（音源卡搬到上面之后）。挂 topRightBring（获焦滚到最顶），
+            // 这一行的四个可获焦项都挂 up → 顶栏设置 tab（跟左栏音质胶囊同一套 1.0.13 规矩），
+            // 顶栏按「下」回来走 focusRestore（modifierFor 记下这三项）。
+            Row(modifier = topRightBring, verticalAlignment = Alignment.CenterVertically) {
                 TvTextFieldHost(modifier = Modifier.weight(1f), shape = RoundedCornerShape(4.dp)) { fieldModifier ->
                     OutlinedTextField(
                         value = url,
@@ -489,7 +504,8 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(fieldModifier),
+                            .then(fieldModifier)
+                            .focusProperties { topBarFocusRequester?.let { up = it } },
                         placeholder = { Text("URL（http://...）或直接粘贴 JS 代码", color = AppColors.TextMuted) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { importInput(scope, url) { status = it } }),
@@ -506,7 +522,9 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                 TvPill(
                     onClick = { importInput(scope, url) { status = it } },
                     selected = true,
-                    focusRequester = importFocus,
+                    // 1.0.16：右栏顶行，up → 顶栏设置 tab；modifierFor 记下，顶栏按「下」送回同一项。
+                    modifier = focusRestore.modifierFor("source:import")
+                        .focusProperties { topBarFocusRequester?.let { up = it } },
                 ) {
                     Text("导入", fontSize = 14.sp)
                 }
@@ -518,6 +536,9 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                         }.onFailure { status = "未找到可用的文件选择器" }
                     },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    // 1.0.16：右栏顶行（同上）。
+                    modifier = focusRestore.modifierFor("source:upload")
+                        .focusProperties { topBarFocusRequester?.let { up = it } },
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -530,11 +551,13 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                     onClick = { showQr = true },
                     shape = CircleShape,
                     contentPadding = PaddingValues(10.dp),
+                    // 1.0.16：右栏顶行（同上）。
+                    modifier = focusRestore.modifierFor("source:scan")
+                        .focusProperties { topBarFocusRequester?.let { up = it } },
                 ) {
                     Icon(Icons.Filled.QrCode2, contentDescription = "扫码导入", modifier = Modifier.size(22.dp))
                 }
             }
-            status?.let { Text(it, color = AppColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
 
             Spacer(Modifier.padding(top = 6.dp))
             if (scripts.isEmpty()) {
@@ -582,32 +605,84 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             }
         }
 
+                }
+                GroupCard("歌单") {
+        Section("歌单备份") {
+            // 1.0.16：这排不再是右栏顶行（音源卡搬到上面了），按上走空间搜索回到上面
+            // 音源卡里，不再直跳顶栏；topRightBring 也挪到上面自定义音源那行去了。
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TvPill(
+                    onClick = {
+                        scope.launch {
+                            status = "正在导出…"
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val json = appContainer.libraryStore.exportBackupJson()
+                                    val stamp = java.text.SimpleDateFormat(
+                                        "yyyyMMdd-HHmmss", java.util.Locale.US,
+                                    ).format(java.util.Date())
+                                    val file = java.io.File(
+                                        appContainer.downloadStore.downloadRoot,
+                                        "kitv-music-backup-$stamp.json",
+                                    )
+                                    file.writeText(json)
+                                    file.absolutePath
+                                }
+                            }
+                            status = result.fold(
+                                { "备份已导出：$it" },
+                                { "导出失败：${it.message}" },
+                            )
+                        }
+                    },
+                    selected = true,
+                    // modifierFor 留着：顶栏按「下」回来、浮层回来都可能落回这一项。
+                    modifier = focusRestore.modifierFor("playlist:backup"),
+                ) { Text("备份歌单", fontSize = 14.sp) }
+                TvPill(
+                    onClick = {
+                        runCatching {
+                            backupPicker.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        }.onFailure { status = "未找到可用的文件选择器" }
+                    },
+                    selected = true,
+                    modifier = focusRestore.modifierFor("playlist:restore"),
+                ) { Text("恢复歌单", fontSize = 14.sp) }
+                // 导入其他平台的歌单（1.0.12 新增入口）：点开就是现成的 SonglistImportDialog，
+                // 和“我的列表”页“+ 导入歌单”是同一个对话框，上面已经写着说明。
+                TvPill(
+                    onClick = { showSonglistImport = true },
+                    selected = true,
+                    modifier = focusRestore.modifierFor("playlist:import"),
+                ) { Text("导入其他平台的歌单", fontSize = 14.sp) }
+            }
+            status?.let { Text(it, color = AppColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
+        }
+
+        SyncSection()
+                }
+                GroupCard("关于") {
         Section("调试") {
-            ToggleRow("显示调试信息", settings.showDebugInfo) {
-                scope.launch { appContainer.settingsStore.update { it.copy(showDebugInfo = !it.showDebugInfo) } }
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "排查音源等问题时开启，平时不需要。目前包括：播放页歌手名下方显示获取播放地址、播放失败自动跳过、换音源等状态。",
-                color = AppColors.TextMuted,
-                fontSize = 11.sp,
-            )
-            Spacer(Modifier.height(8.dp))
-            TvPill(
-                onClick = { showDiagnostics = true },
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("查看诊断记录", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                HalfToggle("显示调试信息", settings.showDebugInfo, Modifier.weight(1f)) {
+                    scope.launch { appContainer.settingsStore.update { it.copy(showDebugInfo = !it.showDebugInfo) } }
+                }
+                TvPill(
+                    onClick = { showDiagnostics = true },
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                ) {
+                    Text("查看诊断记录", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "App 闪退时会自动记下当时的页面、焦点、按键和报错，只保存在本机，不上传。下次再闪退，进来看这里就知道是哪一步出的问题。注意：只能记 Kotlin 层的崩溃，原生层闪退记不到。",
-                color = AppColors.TextMuted,
-                fontSize = 11.sp,
-            )
         }
 
         UpdateSection()
+                }
+            }
+        }
     }
 
     pendingDelete?.let { target ->
@@ -655,6 +730,10 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
 
     if (showDiagnostics) {
         DiagnosticsDialog(onDismiss = { showDiagnostics = false })
+    }
+
+    if (showSonglistImport) {
+        com.kitv.music.ui.components.SonglistImportDialog(onDismiss = { showSonglistImport = false })
     }
 
     if (showDownloadBrowser) {
@@ -832,6 +911,7 @@ private fun importFromUrl(scope: kotlinx.coroutines.CoroutineScope, url: String,
  * resumes wherever it was (e.g. keeps a "有新版本" result).
  */
 @Composable
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 private fun UpdateSection() {
     val ctx = LocalContext.current
     val mgr = appContainer.updateManager
@@ -842,7 +922,7 @@ private fun UpdateSection() {
     // re-attaches to wherever it got to when the user comes back.
     // Note: auto-launching the installer on download-complete is handled globally in RootScreen.
 
-    Section("检查更新") {
+    Section("检查更新", modifier = bringIntoViewOnFocusModifier()) {
         Text("当前版本 v${mgr.currentVersion}（${mgr.flavorLabel}）", color = AppColors.TextSecondary, fontSize = 13.sp)
 
         // Status line — plain text, no focusable, so it can freely swap per state.
@@ -890,6 +970,8 @@ private fun UpdateSection() {
                 }
             },
             selected = true,
+            // 右栏最底下一行：按到底就停住，不会串到左栏（见左栏并发数那行的同款处理）。
+            modifier = Modifier.focusProperties { down = FocusRequester.Cancel },
         ) { Text(actionLabel, fontSize = 14.sp) }
     }
 }
@@ -916,27 +998,41 @@ private fun SyncSection() {
     DisposableEffect(Unit) { onDispose { controller.stop() } }
 
     Section("局域网同步歌单") {
-        Text(
-            "同一 WiFi 下，和手机互相同步歌单（收藏 / 历史 / 自建列表），不同步已下载的音频。",
-            color = AppColors.TextMuted,
-            fontSize = 11.sp,
-        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TvPill(onClick = { showQr = true }, selected = true) { Text("显示二维码", fontSize = 14.sp) }
+            // 1.0.13：按钮锁一行（maxLines=1 + 不换行 + 最小宽 120dp），两栏布局后
+            // 右栏变窄也不能把“显示二维码”折成两行。
+            TvPill(
+                onClick = { showQr = true },
+                selected = true,
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 9.dp),
+                modifier = Modifier.widthIn(min = 120.dp),
+            ) { Text("显示二维码", fontSize = 14.sp, maxLines = 1, softWrap = false) }
         }
+        // 1.0.13：同步码不分段（“78 19 46”看着像 IP 地址“78.19.46.x”），本机地址
+        // 另起一行只出现一次；两行各贴各的标签，一眼分清哪个是码、哪个是地址。
         Text(
-            "本机同步码：${controller.myCode.chunked(2).joinToString(" ")}" +
-                (controller.myAddress()?.let { "（$it）" } ?: ""),
+            "本机同步码：${controller.myCode}",
             color = AppColors.TextSecondary,
             fontSize = 13.sp,
         )
-        if (discovered.isEmpty() && saved.isEmpty()) {
+        controller.myAddress()?.let {
+            Text("本机地址：$it", color = AppColors.TextSecondary, fontSize = 13.sp)
+        }
+        // 1.0.13：电视自己也会被 mDNS 发现（注册完成前名字过滤拦不住），按本机
+        // IP:端口把自己从发现列表里去掉，别让同一个 IP 出现两次。
+        val myAddr = controller.myAddress()
+        val others = discovered.filterNot { d ->
+            myAddr != null && d.host != null && "${d.host}:${d.port}" == myAddr
+        }
+        if (others.isEmpty() && saved.isEmpty()) {
             Text("还没发现设备：确认手机也在同步页、连着同一个 WiFi；或让手机扫上面的二维码。", color = AppColors.TextMuted, fontSize = 12.sp)
         }
-        discovered.forEach { d ->
+        others.forEach { d ->
             val savedPeer = controller.savedPeerFor(d.host ?: "", d.port)
+            // 1.0.13：标签缩短——“点一下填同步码”去掉，配对框里已经写了怎么填；
+            // 原标签太长会在卡里折行，“码”字单独掉到第二行。
             ToggleRow(
-                "${d.displayName}（${d.host}:${d.port}）" + if (savedPeer == null) " — 未配对，点一下填同步码" else "",
+                "${d.displayName}（${d.host}:${d.port}）" + if (savedPeer == null) " — 未配对" else "",
                 savedPeer?.let { it.id in selected } ?: false,
             ) {
                 if (savedPeer != null) {
@@ -953,21 +1049,26 @@ private fun SyncSection() {
                 controller.toggleSelect(peer.id)
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 方向胶囊和开始同步并一行（1.0.12 压高度）。
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             SyncDirection.entries.forEach { dir ->
                 TvPill(
                     onClick = { controller.direction = dir },
                     selected = controller.direction == dir,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text(dir.label, fontSize = 13.sp)
                 }
             }
-        }
-        TvPill(
-            onClick = { scope.launch { controller.syncSelected() } },
-            selected = true,
-        ) {
-            Text(if (controller.busy) "同步中…" else "开始同步", fontSize = 14.sp)
+            TvPill(
+                onClick = { scope.launch { controller.syncSelected() } },
+                selected = true,
+            ) {
+                Text(if (controller.busy) "同步中…" else "开始同步", fontSize = 14.sp)
+            }
         }
         controller.status?.let {
             Text(it, color = AppColors.TextSecondary, fontSize = 12.sp)
@@ -1050,20 +1151,133 @@ private fun SyncSection() {
     }
 }
 
+/**
+ * 大栏卡片（1.0.12 两栏排版）：6 大栏各一张白卡片，绿标题，内容排紧凑。
+ * 卡片本身不是可获焦控件，只起分组作用；栏内还是原来的小节和开关/胶囊/按钮。
+ */
 @Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, color = AppColors.AccentGreen, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+private fun GroupCard(title: String, content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(AppColors.Card)
+            .border(1.dp, AppColors.Line, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            title,
+            color = AppColors.AccentGreen,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+        )
         content()
     }
 }
 
 @Composable
+private fun Section(title: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, color = AppColors.AccentGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        content()
+    }
+}
+
+/**
+ * 1.0.16（第 2 件）：顶行获焦后把页面滚到最顶。
+ * 1.0.15 为什么没起作用：bringIntoViewOnFocusModifier 只把胶囊行本身带进视野——行
+ * 已经贴着上沿可见时它就是个空操作，永远滚不到卡片头（“播放 / 播放音质”标题）露出
+ * 来的位置；再加上 80ms 后 hasFocus 门，用户连按上跳顶栏那一下就把请求整个跳过了。
+ * 所以向下拉到底、再向上拉回顶部时，顶行一直贴在上沿被切掉、顶栏焦点也不显示。
+ * 这次改成：顶行一获焦就直接 scrollTo(0)，目标是页面最顶不是胶囊行；80ms 延时留
+ * 着（等 Surface 自身那一下先落定，别跟它抢），但不设 hasFocus 门——即使用户
+ * 80ms 内又按上跳到了顶栏，页面也要滚到顶，顶栏获焦时下面那排必须完整显示出来。
+ * scrollTo(0) 是幂等的，重复触发无害；顶行是页面最上面一行，从下面按上来或从顶
+ * 栏按下来都会经过它，滚到顶永远是对的。只用在左右两栏的顶行；底部更新行还用
+ * bringIntoViewOnFocusModifier（那行的目标就是它自己，带进视野就够了）。
+ */
+@Composable
+private fun scrollToTopOnFocusModifier(scrollState: ScrollState): Modifier {
+    val scope = rememberCoroutineScope()
+    return Modifier.onFocusChanged { state ->
+        if (state.hasFocus) {
+            scope.launch {
+                delay(80)
+                runCatching { scrollState.scrollTo(0) }
+            }
+        }
+    }
+}
+
+/**
+ * 1.0.15（第 5 件）：显式把获焦的行带进视野。
+ * 根因：设置页只靠 tv-material Surface 自带的 bringIntoView，页面边缘靠不住——
+ * 顶行从顶栏按「下」回来（程序化 requestFocus）和底部更新行按到时，经常不滚，
+ * 顶行/更新行就留在视野外面。做法跟 1.0.8 首页最后一排一样：获焦后晚 80ms 再显
+ * 式请求一次，等 Surface 自身那一下先落定；80ms 后还落着焦点才滚，免得用户已
+ * 经移走了还把页面拽回来。只加滚动，不动 1.0.13 的焦点逻辑（up/down/focusRestore）。
+ * 1.0.16：顶行改用 scrollToTopOnFocusModifier（上面那个）；这个只留给底部更新行用。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun bringIntoViewOnFocusModifier(): Modifier {
+    val requester = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    var hasFocus by remember { mutableStateOf(false) }
+    return Modifier
+        .bringIntoViewRequester(requester)
+        .onFocusChanged { state ->
+            hasFocus = state.hasFocus
+            if (state.hasFocus) {
+                scope.launch {
+                    delay(80)
+                    if (hasFocus) runCatching { requester.bringIntoView() }
+                }
+            }
+        }
+}
+
+@Composable
 private fun ToggleRow(label: String, on: Boolean, onToggle: () -> Unit) {
     TvFocusable(onClick = onToggle, modifier = Modifier.fillMaxWidth()) {
-        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, color = AppColors.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
-            Text(if (on) "开" else "关", color = if (on) AppColors.AccentGreen else AppColors.TextMuted, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = AppColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            Text(if (on) "开" else "关", color = if (on) AppColors.AccentGreen else AppColors.TextMuted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+/**
+ * 半宽开关（1.0.12 两栏压高度）：两个并排摆一行的开关，标签要短；左右键在行里换、
+ * 上下键走行。modifier 用来传 weight(1f)，底行再挂 focusProperties 防串栏。
+ */
+@Composable
+private fun HalfToggle(
+    label: String,
+    on: Boolean,
+    modifier: Modifier = Modifier,
+    onToggle: () -> Unit,
+) {
+    TvFocusable(onClick = onToggle, modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                label,
+                color = AppColors.TextPrimary,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                if (on) "开" else "关",
+                color = if (on) AppColors.AccentGreen else AppColors.TextMuted,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+            )
         }
     }
 }

@@ -382,6 +382,12 @@ class PlaybackService : MediaSessionService() {
         val player = ExoPlayer.Builder(appContext)
             .setRenderersFactory(renderersFactory)
             .setLoadControl(loadControl)
+            // 1.0.15 后台播放：播的时候拿一个 partial wake lock，屏幕关了 / 电视
+            // 待机时 CPU 也不睡，歌继续播；暂停 / 停了就放掉，不耗电。WAKE_LOCK
+            // 权限已在 Manifest 里。之前没设（默认 WAKE_MODE_NONE），屏幕一关
+            // 设备休眠就可能把播歌停了——这是后台播放唯一真实缺口（前台服务 +
+            // 媒体通知本来就有，退后台也没有任何暂停逻辑）。
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             // handleAudioFocus = false（2026-11-26）：之前开着时，系统 / 别的 App 一抢音频焦点，
             // ExoPlayer 就把音量压到约 20%（ducking），焦点回来再恢复——同一首歌里音量
             // 一会儿有一会儿没有、反复切好几次，听着就像增益在来回开关。增益本身在代码
