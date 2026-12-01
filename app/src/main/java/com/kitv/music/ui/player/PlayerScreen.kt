@@ -190,10 +190,51 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
     if (wantsFocus) tryRequestFocus(playFocus)
   }
 
-  // 底部控制栏一直显示（1.0.18，Yang 2026-11-30）：1.0.17 电视上底部只剩一条波形线，
-  // 进度条/时间/Master/控制按钮全被 5 秒自动隐藏藏掉了。改成底部一整排常驻显示，不再藏；
-  // “控件自动隐藏”那个开关还留在设置里（不动它），但播放页底部不再被它藏掉。手动隐藏
-  // （控制栏上按方向键下）也一并去掉，免得误触藏掉又找不回来。
+  // 播放控件自动隐藏（1.0.19 恢复，1.0.17 原样）：空闲 5 秒隐藏进度条 + 控制栏。
+  // 1.0.18 把这套逻辑删了、底部一直显示藏不掉，Yang 问为什么不能隐藏。恢复回来：
+  // 开关开着就自动藏（设置 → 显示 → 控件自动隐藏），关了就不藏。隐藏后 Compose 内
+  // 没有焦点，按键只会落到 Activity，所以在 Activity.dispatchKeyEvent 层拦截：
+  // 方向键 / 确认键只负责唤出控件（吞掉该次按键，避免确认键误触暂停）；返回、菜单、
+  // 媒体键照常放行。
+  var controlsVisible by remember { mutableStateOf(true) }
+  // 手动隐藏（遥控器在控制栏上按一下方向键下）：和 5 秒自动隐藏分开记，免得自动隐藏逻辑一启动
+  // 就把手动隐藏顶掉（autoHide 关着时旧逻辑会无条件把 controlsVisible 顶回 true）。
+  var manualHidden by remember { mutableStateOf(false) }
+  var idleTick by remember { mutableStateOf(0) }
+  val autoHideActive = settings.autoHidePlayerControls && wantsFocus
+  LaunchedEffect(autoHideActive, controlsVisible, idleTick) {
+    if (!autoHideActive) {
+      if (!manualHidden) controlsVisible = true
+      return@LaunchedEffect
+    }
+    if (controlsVisible) {
+      delay(AUTO_HIDE_MS)
+      controlsVisible = false
+    }
+  }
+  androidx.compose.runtime.DisposableEffect(autoHideActive || manualHidden) {
+    val events = appContainer.events
+    // 唤出控件那一次按键的后续（长按重复 + 抬起）也吞掉，否则抬起时焦点已在播放键上会触发暂停。
+    var wakeKey: Int? = null
+    val interceptor: (android.view.KeyEvent) -> Boolean = interceptor@{ e ->
+      idleTick++
+      if (e.keyCode == wakeKey) {
+        if (e.action == android.view.KeyEvent.ACTION_UP) wakeKey = null
+        return@interceptor true
+      }
+      if (controlsVisible || e.keyCode !in WAKE_KEYS) return@interceptor false
+      if (e.action == android.view.KeyEvent.ACTION_DOWN) {
+        wakeKey = e.keyCode
+        controlsVisible = true
+        manualHidden = false
+        scope.launch { tryRequestFocus(playFocus) }
+      }
+      true
+    }
+    // 手动隐藏后也要装拦截器，否则方向键/确认键唤不回来（旧逻辑只在自动隐藏开着时装）。
+    if (autoHideActive || manualHidden) events.keyInterceptor = interceptor
+    onDispose { if (events.keyInterceptor === interceptor) events.keyInterceptor = null }
+  }
 
   BackHandler(enabled = true) {
     when {
@@ -232,6 +273,11 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   val isPoster = settings.playerStyle == PlayerStyle.POSTER
   val colors = if (isPoster) LightPlayerColors else DarkPlayerColors
 
+  // 1.0.20：播放页根背景恢复不透明（实底）。1.0.19 改成只留 20% 不透明后，底下的
+  // 排行榜页面透上来了，歌词和排行榜单子重叠、歌名和顶栏重叠，整页乱成一团
+  // （Yang 2026-11-30 17:08 发照片）。根背景实底把底下页面挡住；透明只做在
+  // CoverBackdrop 的遮罩上（50%，见下面），模糊海报透出来、海报底部能看到，
+  // 排行榜透不上来。海报实色、内容实色，全部清楚、不重叠。
   Box(modifier = modifier.fillMaxSize().background(colors.bg)) {
     CoverBackdrop(picURL = track?.picURL, light = isPoster)
 
@@ -321,8 +367,12 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
         level = audioLevel,
         modifier = Modifier.fillMaxWidth().height(40.dp),
       )
-      // 底部一整排常驻显示（1.0.18）：进度条 + 控制栏一直显示，不再包 AnimatedVisibility。
-      Column {
+      // 底部（1.0.19 恢复自动隐藏）：进度条 + 控制栏包在 AnimatedVisibility 里，空闲 5 秒
+      // 整栏藏掉（只剩上面那条 40dp 波形线，一直显示），按一下方向键/确认键唤回完整一排。
+      // 高度跟 1.0.17 一模一样（Waveform 40dp、Spacer 6/14dp、进度条、控制栏，各处
+      // 尺寸都没动过；1.0.18 看着高了很多，只是因为整栏不再藏了）。
+      AnimatedVisibility(visible = controlsVisible) {
+        Column {
           Spacer(Modifier.height(6.dp))
           ProgressBar(
             state.positionMs,
@@ -373,11 +423,14 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
             },
             onShowQueue = { showMvQueue = true },
             onTuneClick = { showEqDialog = true },
+            // 控制栏上按一下方向键下：隐藏整栏，再按任意方向键/确认键唤回。
+            onHideControls = { controlsVisible = false; manualHidden = true },
             playFocusRequester = playFocus,
             progressFocusRequester = progressFocus,
             colors = colors,
           )
         }
+      }
     }
 
     MvQueueDrawer(
@@ -483,6 +536,8 @@ private fun TransportBar(
   onMv: () -> Unit,
   onShowQueue: () -> Unit,
   onTuneClick: () -> Unit,
+  // 遥控器在控制栏上按一下方向键下，隐藏整栏（进度条 + 控制键），再按任意方向键/确认键唤回。
+  onHideControls: () -> Unit = {},
   playFocusRequester: FocusRequester? = null,
   progressFocusRequester: FocusRequester? = null,
   colors: PlayerColors = DarkPlayerColors,
@@ -503,12 +558,17 @@ private fun TransportBar(
   // 音质标签只在成功播放过后才有（第一首就失败时没有），两侧的跳转按有无标签切换。
   val hasQuality = state.quality != null
 
-  // 向下拦住（控制栏在最底部），向上统一回进度条。1.0.18：控制栏上按方向键下不再隐藏整栏，
-  // 底部一整排常驻显示。
+  // 向下拦住（控制栏在最底部），向上统一回进度条。
+  // 在控制栏上按一下方向键下：隐藏整栏（进度条 + 控制键），再按任意方向键/确认键唤回。
   Box(
     modifier = Modifier.fillMaxWidth().focusProperties {
       down = FocusRequester.Cancel
       if (progressFocusRequester != null) up = progressFocusRequester
+    }.onPreviewKeyEvent { e ->
+      if (e.key == Key.DirectionDown && e.type == KeyEventType.KeyDown) {
+        onHideControls()
+        true
+      } else false
     },
   ) {
     Row(
@@ -647,6 +707,17 @@ private fun TransportBar(
   }
 }
 
+private const val AUTO_HIDE_MS = 5_000L
+/** 控件隐藏时用来唤出控件的键：方向键 + 确认键。 */
+private val WAKE_KEYS = setOf(
+  android.view.KeyEvent.KEYCODE_DPAD_UP,
+  android.view.KeyEvent.KEYCODE_DPAD_DOWN,
+  android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+  android.view.KeyEvent.KEYCODE_DPAD_RIGHT,
+  android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+  android.view.KeyEvent.KEYCODE_ENTER,
+  android.view.KeyEvent.KEYCODE_NUMPAD_ENTER,
+)
 private const val SCRUB_TAP_MS = 220L
 private const val SCRUB_TAP_STEP_MS = 5_000L
 private const val SCRUB_BASE_PER_SEC = 6_000f
@@ -990,6 +1061,9 @@ private fun QueueRow(
 
 @Composable
 private fun CoverBackdrop(picURL: String?, light: Boolean = false) {
+  // 1.0.20：背景层不包 alpha（1.0.19 包 alpha(0.20f) 是错的，底下页面会透上来）。
+  // 透明只做在遮罩上：遮罩 50%，模糊海报透出来 50%（海报底部能看到）；底下是
+  // PlayerScreen 根背景 + RootScreen BgDeep 实底，排行榜页面透不上来。三个样式都一样。
   Box(modifier = Modifier.fillMaxSize()) {
     if (!picURL.isNullOrBlank()) {
       val context = androidx.compose.ui.platform.LocalContext.current
@@ -1006,23 +1080,25 @@ private fun CoverBackdrop(picURL: String?, light: Boolean = false) {
         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
       )
       if (light) {
-        // 白底海报（1.0.14 之前原样）：白遮罩 0.72 + BgDeep 竖向渐变（顶部 0.55、
-        // 底部 0.72，中间透明），模糊封面只隐隐透出来，歌名歌词用深色字。
-        Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.72f)))
+        // 白底海报：白遮罩 0.50 + BgDeep 竖向渐变（顶部 0.50、底部 0.50，中间透明），
+        // 页面背景透明 50%（Yang 2026-11-30 17:10）：模糊海报透出来 50%，海报底部
+        // 能看到；歌名歌词用深色字。1.0.14 原样是 0.72，太盖了，海报底部看不见。
+        Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.50f)))
         Box(
           modifier = Modifier.fillMaxSize().background(
             Brush.verticalGradient(
-              0f to AppColors.BgDeep.copy(alpha = 0.55f),
+              0f to AppColors.BgDeep.copy(alpha = 0.50f),
               0.5f to Color.Transparent,
-              1f to AppColors.BgDeep.copy(alpha = 0.72f),
+              1f to AppColors.BgDeep.copy(alpha = 0.50f),
             ),
           ),
         )
       } else {
         // 1.0.15（Yang 2026-11-30）：背景改深色（按 player-live.jpg）。黑遮罩代替白遮罩；
-        // 底部跟着封面颜色“隐隐约约”保留：全屏黑遮罩 0.70 + 上下渐变（顶部 0.15、底部
-        // 0.30），底部封面颜色约透 21%、顶部约透 25%，歌名歌词在深底上用浅色字。
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.70f)))
+        // 1.0.20：黑遮罩 0.70 → 0.50，页面背景透明 50%（Yang 2026-11-30 17:10），
+        // 模糊海报透出来 50%，海报底部能看到；上下渐变（顶部 0.15、底部 0.30）不动，
+        // 歌名歌词在深底上用浅色字。
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.50f)))
         Box(
           modifier = Modifier.fillMaxSize().background(
             Brush.verticalGradient(
@@ -1050,14 +1126,16 @@ private fun CoverBackdrop(picURL: String?, light: Boolean = false) {
 }
 
 /** 白底海报（默认，1.0.14 之前那个播放页）：右边一张大方封面海报。
- *  16:18：海报透明度 80%（只留 20% 不透明），透过它能清楚看到海报底部——
- *  封面只留一点淡淡的影像，背后的模糊背景透出来。 */
+ *  1.0.19 纠正：海报本身不透明。1.0.18 在这里加了 alpha(0.20f)，把海报改成 80%
+ *  透明是错的，电视上右边海报淡得快看不见了。海报要实、要清楚；透明只做在页面背景
+ *  的遮罩上（CoverBackdrop 遮罩 0.50，模糊海报透出来 50%），底下有实底挡住，
+ *  排行榜页面透不上来。 */
 @Composable
 private fun PosterCover(picURL: String?, modifier: Modifier = Modifier) {
   Box(modifier = modifier, contentAlignment = Alignment.Center) {
     com.kitv.music.ui.components.Artwork(
       picURL,
-      modifier = Modifier.fillMaxSize().alpha(0.20f),
+      modifier = Modifier.fillMaxSize(),
       shape = RoundedCornerShape(20.dp),
     )
   }
@@ -1130,10 +1208,12 @@ private fun Turntable(
     )
     // 1) 黑胶 + 封面：定位到转盘中心（底座图里的转盘中心在 (0.470, 0.468)，相对
     // 正中心偏左上一点），透视变换跟底座图对上：竖压 0.691（竖/横）+ 长轴倾斜 1.9°。
-    // 黑胶直径是底座图边长的 0.582（横半轴 0.291 × 2）。
+    // 黑胶直径是底座图边长的 0.610（1.0.19：原来 0.582 只盖住转盘的 0.96，转盘金属边
+    // 露出来那一圈带着底座图里的暖金反光，电视上盘面看着还是棕铜色；放大到 0.610 把
+    // 转盘连金边整个盖住，多出来那一点落在黑色底座上，看不出来。盘面就全黑了）。
     Box(
       modifier = Modifier
-        .size(w * 0.582f)
+        .size(w * 0.610f)
         .offset(x = w * -0.030f, y = w * -0.032f)
         .graphicsLayer { scaleY = 0.691f; rotationZ = 1.9f },
       contentAlignment = Alignment.Center,
@@ -1151,13 +1231,15 @@ private fun Turntable(
       // 16:19 自然一点：1.0.17 那道斜向 linearGradient 条带边缘太实、还有第二道光带，
       // 像贴上去的，看着假；改成左上柔和径向暖光（跟底座图暖光左上的方向一致），中心
       // alpha 0.10 向外慢慢淡到 0，只留淡淡的一点，盘面还是黑的。
+      // 1.0.19：暖光再调淡一半（0.10 → 0.05、0.04 → 0.02），电视上盘面还是泛棕的
+      // 话，暖光不能再重了，只留一丝，黑胶必须是黑的。
       androidx.compose.foundation.Canvas(
         modifier = Modifier.fillMaxSize().clip(circle),
       ) {
         drawCircle(
           brush = Brush.radialGradient(
-            0.00f to Color(0xFFFFD9A8).copy(alpha = 0.10f),
-            0.45f to Color(0xFFFFD9A8).copy(alpha = 0.04f),
+            0.00f to Color(0xFFFFD9A8).copy(alpha = 0.05f),
+            0.45f to Color(0xFFFFD9A8).copy(alpha = 0.02f),
             1.00f to Color.Transparent,
             center = Offset(size.width * 0.28f, size.height * 0.22f),
             radius = size.minDimension * 0.80f,
