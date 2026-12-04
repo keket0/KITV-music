@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
@@ -85,6 +86,9 @@ fun Waveform(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
     level: Float = 0f,
+    // 1.0.21（Yang 定）：波形线琥珀金，跟咖啡屋暖灯、木桌一个色；只动这条线的颜色，
+    // 底部栏其它部分（进度条、控制键、时间）和隐藏行为都不动。
+    color: Color = AppColors.WaveformAmber,
 ) {
     val transition = rememberInfiniteTransition(label = "wave")
     val time by transition.animateFloat(
@@ -152,9 +156,9 @@ fun Waveform(
                 path = path,
                 brush = Brush.horizontalGradient(
                     colorStops = arrayOf(
-                        0f to AppColors.AccentGreen.copy(alpha = 0f),
-                        0.5f to AppColors.AccentGreen.copy(alpha = w.opacity),
-                        1f to AppColors.AccentGreen.copy(alpha = 0f),
+                        0f to color.copy(alpha = 0f),
+                        0.5f to color.copy(alpha = w.opacity),
+                        1f to color.copy(alpha = 0f),
                     ),
                 ),
                 style = Stroke(width = w.widthDp.dp.toPx()),

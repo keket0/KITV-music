@@ -37,8 +37,9 @@ object AppColors {
     // ── Interaction state (semantic) ──────────────────────────────────────────────────────
     val Selected      = BrandPrimary                       // pill 选中 / 当前 tab / now-playing
     val Focus         = BrandBright                        // 焦点环 — 比 Selected 略深一档
-    val Progress      = BrandPrimary.copy(alpha = 0.92f)   // 进度条 / 波形主线
-    val WaveformGhost = BrandPrimary.copy(alpha = 0.40f)   // 波形副线
+    val Progress      = BrandPrimary.copy(alpha = 0.92f)   // 进度条
+    val WaveformGhost = BrandPrimary.copy(alpha = 0.40f)   // 波形副线（旧绿，已不用，波形线 1.0.21 改琥珀金）
+    val WaveformAmber = Color(0xFFE8B341)   // 波形线琥珀金（1.0.21，Yang 定）— 跟咖啡屋暖灯、木桌一个色；跟 Warning 同一个琥珀值
 
     // ── Functional (non-brand) ───────────────────────────────────────────────────────────
     val Danger  = Color(0xFFEF5A6F)   // 删除 / 退出确定 / 清空 — 红

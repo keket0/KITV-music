@@ -124,10 +124,13 @@ private class PlayerColors(
   val trackFocused: Color,
   val pillBg: Color,
   val pillContent: Color,
-  // 填充态（播放键）：深色那套是绿底 + 深色字（1.0.15 设计图里发光的绿暂停键）；
-  // 浅色那套按 1.0.14 之前原样，播放键也是普通胶囊，不做绿底填充。
+  // 填充态（播放键）：深色那套是琥珀底 + 深色字（1.0.21 琥珀金，跟波形线一个色）；
+  // 浅色那套按 1.0.14 之前原样，播放键也是普通胶囊，不做填充。
   val filledPillBg: Color,
   val filledPillContent: Color,
+  // 底部栏强调色：深色那套琥珀金（1.0.21，Yang 定：进度条填充、SQ 角标、随机/收藏激活态、
+  // 获焦/按中底色都跟波形线一个色）；浅色那套还是 QQ 绿，不动。
+  val accent: Color,
 )
 
 private val DarkPlayerColors = PlayerColors(
@@ -139,9 +142,13 @@ private val DarkPlayerColors = PlayerColors(
   track = PlayerTrack,
   trackFocused = Color.White.copy(alpha = 0.45f),
   pillBg = Color.White.copy(alpha = 0.12f),
-  pillContent = PlayerText,
-  filledPillBg = AppColors.AccentGreen,
+  // 1.0.21-fix (Yang 2026-12-04): bottom-bar buttons amber gold, same as the waveform.
+  // Play button green fill -> amber fill (dark icon stays, reads fine on amber).
+  // Focus/pressed states untouched.
+  pillContent = AppColors.WaveformAmber,
+  filledPillBg = AppColors.WaveformAmber,
   filledPillContent = Color(0xFF101210),
+  accent = AppColors.WaveformAmber,
 )
 
 private val LightPlayerColors = PlayerColors(
@@ -156,6 +163,7 @@ private val LightPlayerColors = PlayerColors(
   pillContent = AppColors.TextPrimary,
   filledPillBg = AppColors.NavInactiveBg,
   filledPillContent = AppColors.TextPrimary,
+  accent = AppColors.BrandPrimary,
 )
 
 @Composable
@@ -184,6 +192,10 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   val screenHeight = configuration.screenHeightDp.dp
   // 右侧大封面边长锚定为全屏高度的 67%（大屏自动等比放大，且视觉效果极为饱满）。
   val coverSize = screenHeight * 0.67f
+  // 写实黑胶机（1.0.21 测试版，Yang 批的咖啡屋设计）：唱机改小一圈，边长锚定为全屏
+  // 高度的 58%，放右边；左边是歌名、歌手、歌词。黑胶直径、纹路圈数（36 圈）、
+  // 转速（45 秒一圈）沿用现有的，不动。
+  val turntableSize = screenHeight * 0.58f
 
   val wantsFocus = !state.isMv && !showMvQueue && !showEqDialog && !showPicker
   LaunchedEffect(wantsFocus) {
@@ -272,14 +284,52 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   // 播放页样式（1.0.18）：白底海报是浅色（1.0.14 之前那个），方封面/写实黑胶机是深色。
   val isPoster = settings.playerStyle == PlayerStyle.POSTER
   val colors = if (isPoster) LightPlayerColors else DarkPlayerColors
+  // 写实黑胶机样式（1.0.21）：咖啡屋设计稿专用分支，见下面根背景。
+  val isTurntable = settings.playerStyle == PlayerStyle.TURNTABLE
 
   // 1.0.20：播放页根背景恢复不透明（实底）。1.0.19 改成只留 20% 不透明后，底下的
   // 排行榜页面透上来了，歌词和排行榜单子重叠、歌名和顶栏重叠，整页乱成一团
   // （Yang 2026-11-30 17:08 发照片）。根背景实底把底下页面挡住；透明只做在
   // CoverBackdrop 的遮罩上（50%，见下面），模糊海报透出来、海报底部能看到，
   // 排行榜透不上来。海报实色、内容实色，全部清楚、不重叠。
-  Box(modifier = modifier.fillMaxSize().background(colors.bg)) {
-    CoverBackdrop(picURL = track?.picURL, light = isPoster)
+  Box(modifier = modifier.fillMaxSize()) {
+    if (isTurntable) {
+      // 1.0.21 测试版（Yang 2026-12-03 批的咖啡屋设计稿）：播放页背景换成全屏咖啡屋
+      // 场景（res/drawable/player_cafe_bg.webp，1920x1080 居中裁切，不拉伸），整屏铺满。
+      // 左侧歌名/歌手/歌词、右侧小一圈唱机、底部进度条+控制栏照常。别的两个样式不动，
+      // 仍走原来的实底 + CoverBackdrop（模糊海报透 50%）。
+      Image(
+        painter = painterResource(R.drawable.player_cafe_bg),
+        contentDescription = null,
+        modifier = Modifier.fillMaxSize(),
+        contentScale = ContentScale.Crop,
+      )
+      // 左侧文字区轻微暗角 + 底部控制区轻微压暗：底图左半边是木架杂物、偏亮偏杂，
+      // 白字直接压上去可读性差；暗角只压左侧和底部，右边唱机区和中间的景深不动。
+      // 底部栏本身一动不动：仍是 1.0.20 那套控件自动隐藏（空闲 5 秒藏进度条+控制栏、
+      // 只剩 40dp 波形线，方向键/确认键唤回，设置开关管用），这里只压暗背景，
+      // 不碰隐藏逻辑。
+      Box(
+        modifier = Modifier.fillMaxSize().background(
+          Brush.horizontalGradient(
+            0f to Color.Black.copy(alpha = 0.45f),
+            0.55f to Color.Black.copy(alpha = 0.12f),
+            1f to Color.Transparent,
+          ),
+        ),
+      )
+      Box(
+        modifier = Modifier.fillMaxSize().background(
+          Brush.verticalGradient(
+            0.72f to Color.Transparent,
+            1f to Color.Black.copy(alpha = 0.35f),
+          ),
+        ),
+      )
+    } else {
+      Box(modifier = Modifier.fillMaxSize().background(colors.bg))
+      CoverBackdrop(picURL = track?.picURL, light = isPoster)
+    }
 
     if (track == null) {
       Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -296,7 +346,8 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
           Text(
             track.name,
             color = colors.text,
-            fontSize = 22.sp,
+            // 写实黑胶机（咖啡屋设计稿）：歌名放大，跟设计稿里左上大标题一致；别的样式不动。
+            fontSize = if (isTurntable) 34.sp else 22.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -304,7 +355,7 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
           Text(
             track.singer,
             color = colors.textSecondary,
-            fontSize = 13.sp,
+            fontSize = if (isTurntable) 16.sp else 13.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -321,6 +372,8 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
             lyricSize = lyricSize,
             showTranslation = settings.showLyricTranslation,
             colors = colors,
+            // 写实黑胶机（咖啡屋设计稿）：歌词左对齐，跟设计稿里左排的歌词行一致。
+            alignLeft = isTurntable,
             modifier = Modifier.fillMaxWidth().weight(1f),
           )
         }
@@ -328,9 +381,10 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
         Spacer(Modifier.width(36.dp))
 
         // 右侧播放样式（1.0.18，设置 → 显示 → 播放页样式）：白底海报（默认）/ 方封面 /
-        // 写实黑胶机。位置大小不变（coverSize）。
+        // 写实黑胶机。位置不变；写实黑胶机改小一圈（turntableSize），白底海报/方封面
+        // 仍是 coverSize。
         Box(
-          modifier = Modifier.size(coverSize),
+          modifier = Modifier.size(if (isTurntable) turntableSize else coverSize),
           contentAlignment = Alignment.Center,
         ) {
           when (settings.playerStyle) {
@@ -350,11 +404,10 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
               )
             }
             PlayerStyle.TURNTABLE -> {
-              Turntable(
-                picURL = track.picURL,
-                isPlaying = state.isPlaying,
-                modifier = Modifier.fillMaxSize(),
-              )
+              // 1.0.21-fix：唱机锚定（Yang 2026-12-04：黑胶机固定、不跟底栏浮动）。
+              // 真唱机在根 Box 里绝对定位（见下面），这里只留一个同尺寸占位，
+              // 保证左边歌词列宽度不变；白底海报 / 方封面分支不动。
+              Spacer(Modifier.fillMaxSize())
             }
           }
         }
@@ -365,6 +418,9 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
       com.kitv.music.ui.components.Waveform(
         isPlaying = state.isPlaying,
         level = audioLevel,
+        // 1.0.21（Yang 定）：波形线琥珀金，跟咖啡屋暖灯、木桌一个色；底部栏其它部分
+        // （进度条、控制键、时间）颜色不动，隐藏行为（5 秒藏、按一下唤回）也不动。
+        color = AppColors.WaveformAmber,
         modifier = Modifier.fillMaxWidth().height(40.dp),
       )
       // 底部（1.0.19 恢复自动隐藏）：进度条 + 控制栏包在 AnimatedVisibility 里，空闲 5 秒
@@ -430,6 +486,26 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
             colors = colors,
           )
         }
+      }
+    }
+
+    // 1.0.21-fix：唱机锚定（Yang 2026-12-04：黑胶机固定、不跟底栏浮动）。
+    // Row 是 weight(1f)，控制栏显隐会改变 Row 的高度、唱机以前跟着上下挪；
+    // 现在唱机绝对定位在根 Box 里：右缘对齐内容区右缘（48dp），上缘按屏幕高度
+    // 0.211 处锚定，底座正好落在咖啡屋底图的木桌桌面上（~750px/1080），控制栏
+    // 显隐都不动它。只在写实黑胶机样式时画；别的两个样式走 Row 里原来的分支。
+    if (isTurntable) {
+      Box(
+        modifier = Modifier
+          .align(Alignment.TopEnd)
+          .offset(x = -48.dp, y = screenHeight * 0.211f)
+          .size(turntableSize),
+      ) {
+        Turntable(
+          picURL = track.picURL,
+          isPlaying = state.isPlaying,
+          modifier = Modifier.fillMaxSize(),
+        )
       }
     }
 
@@ -591,6 +667,7 @@ private fun TransportBar(
         TvPill(
           onClick = { },
           selected = true,
+          accent = colors.accent,
           focusRequester = qualityFocus,
           modifier = Modifier.focusProperties {
             left = tuneFocus
@@ -684,6 +761,7 @@ private fun TransportBar(
         onClick = onMv,
         containerColor = colors.pillBg,
         contentColor = colors.pillContent,
+        accent = colors.accent,
         focusRequester = mvFocus,
         modifier = Modifier.focusProperties {
           left = faveFocus
@@ -822,7 +900,7 @@ private fun ProgressBar(
         modifier = Modifier
           .fillMaxWidth(fraction)
           .fillMaxHeight()
-          .background(AppColors.AccentGreen),
+          .background(colors.accent),
       )
     }
     Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -844,6 +922,8 @@ private fun LyricPane(
   lyricSize: com.kitv.music.data.store.LyricSize,
   showTranslation: Boolean,
   colors: PlayerColors = DarkPlayerColors,
+  // 咖啡屋设计稿：歌词左对齐；默认（别的样式）仍居中。
+  alignLeft: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   if (lyrics.isEmpty()) {
@@ -859,14 +939,14 @@ private fun LyricPane(
     state = listState,
     modifier = modifier,
     verticalArrangement = Arrangement.spacedBy(14.dp),
-    horizontalAlignment = Alignment.CenterHorizontally,
+    horizontalAlignment = if (alignLeft) Alignment.Start else Alignment.CenterHorizontally,
     contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 80.dp),
   ) {
     itemsIndexed(lyrics) { i, line ->
       val isActive = i == active
       val distance = if (active >= 0) abs(i - active) else 0
       val a = if (isActive) 1f else (1f - distance * 0.22f).coerceAtLeast(0.18f)
-      Column(horizontalAlignment = Alignment.CenterHorizontally) {
+      Column(horizontalAlignment = if (alignLeft) Alignment.Start else Alignment.CenterHorizontally) {
         Text(
           line.text,
           color = if (isActive) colors.lyricActive else colors.textSecondary,
@@ -874,7 +954,7 @@ private fun LyricPane(
           // 显式行高：默认行高跟不上大字号，长歌词换行时上下两行会重叠（#21）。
           lineHeight = ((if (isActive) lyricSize.activeSp else lyricSize.inactiveSp) * 1.3f).sp,
           fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-          textAlign = TextAlign.Center,
+          textAlign = if (alignLeft) TextAlign.Start else TextAlign.Center,
           modifier = Modifier.alpha(a),
         )
         line.translation?.takeIf { showTranslation }?.let {
@@ -883,7 +963,7 @@ private fun LyricPane(
             color = if (isActive) colors.lyricActive.copy(alpha = 0.7f) else colors.textMuted,
             fontSize = lyricSize.translationSp.sp,
             lineHeight = (lyricSize.translationSp * 1.3f).sp,
-            textAlign = TextAlign.Center,
+            textAlign = if (alignLeft) TextAlign.Start else TextAlign.Center,
             modifier = Modifier.alpha(a),
           )
         }
@@ -912,6 +992,7 @@ private fun IconPill(
     contentPadding = androidx.compose.foundation.layout.PaddingValues(if (large) 14.dp else 10.dp),
     containerColor = if (filled) colors.filledPillBg else colors.pillBg,
     contentColor = if (filled) colors.filledPillContent else colors.pillContent,
+    accent = colors.accent,
     selected = active,
     focusRequester = focusRequester,
   ) {
@@ -1142,11 +1223,15 @@ private fun PosterCover(picURL: String?, modifier: Modifier = Modifier) {
 }
 
 // ============== Turntable (1.0.17：写实黑胶机，渲染图底座 + Canvas 黑胶) ============================
-// 底座是渲染图（res/drawable/turntable_plinth.png，1024px，边缘已羽化）：黑色底座 + 唱针，
-// 角度/光线/材质按 Yang 发的“晚潮”图生成，图里没有黑胶没有封面，只有底座和唱针。
+// 底座是渲染图（res/drawable/turntable_plinth.png，1024px，透明底 + 落桌阴影）：
+// 复古木质底座（胡桃木纹）+ 黄铜唱针，暖色调，跟咖啡屋搭。平放正视图（Yang 2026-12-04：
+// “黑胶机是立起来的，换成立体感的才会好看，机器摆放的那种”——之前那张是俯视，
+// 放在屏上像画框竖在桌子上；这张是正前方稍俯视，底座横着、前沿水平、能看到前侧面厚度，
+// 黑胶盘面是平躺的宽椭圆，像台真机器摆在桌子上）。图里没有黑胶没有封面，只有底座和唱针。
 // 上面叠两层：①黑胶纹路圈（Canvas 画，45 秒一圈慢转、暂停停住），②封面贴中间固定不动。
-// 三层透视对齐（实测转盘几何，单位是底座图边长的分数）：转盘中心 (0.470, 0.468)，
-// 横半轴 0.291、竖半轴 0.201（竖/横 0.691），长轴倾斜 1.9°；封面直径是黑胶的 0.44。
+// 三层对齐（实测转盘几何，单位是底座图边长的分数）：转盘中心 (0.476, 0.494)，
+// 转盘宽 0.566、高 0.303（竖/横 0.535，平躺的椭圆透视、不倾斜）；封面直径是黑胶的 0.44。
+// 底座图前沿水平，不用旋转。
 // 唱针在底座图里（转轴和配重在黑胶外面，图里自带）；图里唱针伸进黑胶的那一段会被
 // 转动的黑胶盖住，所以上面再画一根同样走线的唱针（按图里实测的五个点），盖住图里
 // 那一段，唱头落在黑胶上；两根线走同一条线，电视上看不出是两根。
@@ -1199,23 +1284,21 @@ private fun Turntable(
 
   BoxWithConstraints(modifier = modifier.aspectRatio(1f), contentAlignment = Alignment.Center) {
     val w = maxWidth
-    // 0) 底座渲染图（静态）：黑色底座 + 唱针，边缘已羽化，跟深色背景融在一起。
+    // 0) 底座渲染图（静态）：复古木质底座 + 黄铜唱针，平放正视图，透明底，跟咖啡屋背景融在一起。
     androidx.compose.foundation.Image(
       painter = painterResource(R.drawable.turntable_plinth),
       contentDescription = null,
       modifier = Modifier.fillMaxSize(),
       contentScale = ContentScale.FillBounds,
     )
-    // 1) 黑胶 + 封面：定位到转盘中心（底座图里的转盘中心在 (0.470, 0.468)，相对
-    // 正中心偏左上一点），透视变换跟底座图对上：竖压 0.691（竖/横）+ 长轴倾斜 1.9°。
-    // 黑胶直径是底座图边长的 0.610（1.0.19：原来 0.582 只盖住转盘的 0.96，转盘金属边
-    // 露出来那一圈带着底座图里的暖金反光，电视上盘面看着还是棕铜色；放大到 0.610 把
-    // 转盘连金边整个盖住，多出来那一点落在黑色底座上，看不出来。盘面就全黑了）。
+    // 1) 黑胶 + 封面：定位到转盘中心（底座图里的转盘中心在 (0.476, 0.494)，相对
+    // 正中心偏左一点、偏上一点），平躺的椭圆透视：竖压 0.535（竖/横）+ 不倾斜。
+    // 黑胶直径是底座图边长的 0.593（转盘宽 0.566，留一点边盖住转盘边缘）。
     Box(
       modifier = Modifier
-        .size(w * 0.610f)
-        .offset(x = w * -0.030f, y = w * -0.032f)
-        .graphicsLayer { scaleY = 0.691f; rotationZ = 1.9f },
+        .size(w * 0.593f)
+        .offset(x = w * -0.024f, y = w * -0.006f)
+        .graphicsLayer { scaleY = 0.535f; rotationZ = 0f },
       contentAlignment = Alignment.Center,
     ) {
       // 1a) 纹路圈（转）：盘面 + 纹路都在这层，封面不在这层，所以封面不跟着转
@@ -1248,7 +1331,9 @@ private fun Turntable(
           center = center,
         )
       }
-      // 1c) 封面（不动，贴中间当标签）：直径是黑胶的 0.44，跟“晚潮”图里的比例一样
+      // 1c) 封面（不动，贴中间当标签）：直径是黑胶的 0.44，跟“晚潮”图里的比例一样。
+      // 1.0.21 核过：已经是圆形居中裁切（clip(circle) + Artwork 里 ContentScale.Crop），
+      // 歌源带的图片不是正方形也不会变形，跟着歌换，不动。
       Box(
         modifier = Modifier
           .fillMaxSize(0.44f)
@@ -1272,14 +1357,14 @@ private fun TonearmOverlay(modifier: Modifier = Modifier) {
   Canvas(modifier = modifier) {
     val w = size.width
     val h = size.height
-    // 图里实测的五个点（分数）：转轴 (0.832, 0.356) → (0.811, 0.361) → (0.785, 0.411)
-    // → (0.747, 0.452) → 唱头 (0.606, 0.556)
+    // 图里实测的五个点（分数，平放正视图 J 形黄铜唱针）：转轴 (0.710, 0.330)
+    // → (0.707, 0.370) → (0.698, 0.410) → (0.700, 0.445) → 唱头 (0.683, 0.462)
     val pts = listOf(
-      Offset(0.832f, 0.356f),
-      Offset(0.811f, 0.361f),
-      Offset(0.785f, 0.411f),
-      Offset(0.747f, 0.452f),
-      Offset(0.606f, 0.556f),
+      Offset(0.710f, 0.330f),
+      Offset(0.707f, 0.370f),
+      Offset(0.698f, 0.410f),
+      Offset(0.700f, 0.445f),
+      Offset(0.683f, 0.462f),
     ).map { Offset(it.x * w, it.y * h) }
     val path = Path().apply {
       moveTo(pts[0].x, pts[0].y)
@@ -1296,16 +1381,16 @@ private fun TonearmOverlay(modifier: Modifier = Modifier) {
       color = Color.Black.copy(alpha = 0.18f),
       style = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
     )
-    // 臂管：深底 + 亮面高光（高光往左上偏一点）
+    // 臂管：黄铜（复古唱针，图里实测均值 0xFFE8AA6A）+ 亮面高光（高光往左上偏一点）
     drawPath(
       path,
-      color = Color(0xFF6E6E6E),
+      color = Color(0xFFE8AA6A),
       style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
     )
     translate(left = (-1.5).dp.toPx(), top = (-1.5).dp.toPx()) {
       drawPath(
         path,
-        color = Color(0xFFCFCFCF),
+        color = Color(0xFFFDC78A),
         style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
       )
     }
@@ -1317,13 +1402,13 @@ private fun TonearmOverlay(modifier: Modifier = Modifier) {
     ).toFloat()
     rotate(degrees = angle, pivot = tip) {
       drawRoundRect(
-        color = Color(0xFF141414),
+        color = Color(0xFFE8AA6A),
         topLeft = Offset(tip.x - (6.dp).toPx(), tip.y - (17.dp).toPx()),
         size = Size((12.dp).toPx(), (34.dp).toPx()),
         cornerRadius = CornerRadius((3.dp).toPx()),
       )
       drawRoundRect(
-        color = Color(0xFF3D3D3D),
+        color = Color(0xFFCC8A49),
         topLeft = Offset(tip.x - (6.dp).toPx(), tip.y - (17.dp).toPx()),
         size = Size((12.dp).toPx(), (10.dp).toPx()),
         cornerRadius = CornerRadius((3.dp).toPx()),

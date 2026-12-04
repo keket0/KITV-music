@@ -64,7 +64,8 @@ class UpdateManager(
 
     /** Query GitHub for the latest release and compare against the installed version.
      *  只走代理（Yang 2026-11-29 定）：官方 api.github.com 在国内慢不断，查更新会
-     *  卡在官方线上慢慢等；githubproxy.cc 在前、gh-proxy.com 在后，一个挂了自动换下一个。 */
+     *  卡在官方线上慢慢等；2026-12-03 改成只走自家 Pages 代理（跟 KITV 1.2.5 一致，
+     *  见 KITV utils/GithubProxy.java），不再走 githubproxy.cc / gh-proxy.com。 */
     suspend fun check() {
         _state.value = UpdateState.Checking
         val apiUrl = "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
@@ -100,8 +101,8 @@ class UpdateManager(
     }
 
     /** Stream the chosen APK into the app cache, reporting progress.
-     *  只走代理（Yang 2026-11-29 定）：不再试官方下载地址；githubproxy.cc 在前、
-     *  gh-proxy.com 在后，一个挂了自动换下一个。 */
+     *  只走代理（Yang 2026-11-29 定）：不再试官方下载地址；2026-12-03 改成只走自家
+     *  Pages 代理（跟 KITV 1.2.5 一致），不再走 githubproxy.cc / gh-proxy.com。 */
     suspend fun download(release: AppRelease) {
         _state.value = UpdateState.Downloading(0f)
         val dest = File(File(appContext.cacheDir, "update"), "kitv-music-${release.versionName}.apk")
@@ -211,19 +212,18 @@ class UpdateManager(
         private const val REPO = "KITV-music"
         private const val UA = "kitv-music-updater"
 
-        // GitHub proxy prefixes for mainland China (official host is often blocked/slow). Prefix
-        // form: "<proxy>/https://github.com/...". 与 KITV 主 App 一模一样的两个（见 KITV
-        // utils/GithubProxy.java，只用这两个）；如果一个挂了，manager 会失败换下一个。
+        // GitHub proxy prefix for mainland China (official host is often blocked/slow).
+        // Prefix form: "<proxy>?u=https://github.com/...". 只用自家 Pages 代理
+        // （Yang 2026-12-03 定，跟 KITV 1.2.5 的 GithubProxy.java 一模一样）；
+        // 只剩一个代理，candidates 里只有一个，轮询逻辑直接用它，不再切换。
         // 更新只走代理、不再试官方地址（Yang 2026-11-29 定：官方在国内慢不断，查更新/
         // 下载会卡在官方线上慢慢下）。Download proxies front release binaries;
         // API_PROXIES additionally proxy api.github.com JSON.
         private val DOWNLOAD_PROXIES = listOf(
-            "https://githubproxy.cc/",
-            "https://gh-proxy.com/",
+            "https://kiki-4um.pages.dev/proxy?u=",
         )
         private val API_PROXIES = listOf(
-            "https://githubproxy.cc/",
-            "https://gh-proxy.com/",
+            "https://kiki-4um.pages.dev/proxy?u=",
         )
 
         /** Dotted numeric compare: "1.3.10" > "1.3.2". Non-numeric parts count as 0. */
