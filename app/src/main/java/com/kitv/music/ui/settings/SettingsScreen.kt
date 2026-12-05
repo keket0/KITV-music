@@ -341,27 +341,6 @@ fun SettingsScreen(
         }
 
                 GroupCard("显示") {
-        // 播放页样式放显示卡最上面（1.0.18）：1.0.17 它在显示卡最底下（歌词大小后面），
-        // Yang 在设置里找不到旧版；挪到最上面，进显示卡一眼就能看见。方封面那个胶囊
-        // 叫“方封面（旧版）”，就是他要找的旧版。
-        Section("播放页样式") {
-            // 三个胶囊（白底海报 / 方封面（旧版）/ 写实黑胶机）：用 FlowRow，窄了自动换行，别挤出去。
-            androidx.compose.foundation.layout.FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                com.kitv.music.data.store.PlayerStyle.entries.forEach { style ->
-                    TvPill(
-                        onClick = { scope.launch { appContainer.settingsStore.update { it.copy(playerStyle = style) } } },
-                        selected = settings.playerStyle == style,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(style.label, fontSize = 13.sp)
-                    }
-                }
-            }
-        }
-
         // 歌词翻译和控件自动隐藏并排（1.0.12 压高度；原来 1.0.11 的播放界面说明收掉，
         // 标签本身已经说清楚了）。
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
