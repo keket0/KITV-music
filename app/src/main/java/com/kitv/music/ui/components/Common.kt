@@ -39,6 +39,7 @@ fun TvFocusable(
     shape: Shape = RoundedCornerShape(12.dp),
     container: Color = AppColors.Card,
     focusedContainer: Color = AppColors.CardElevated,
+    focusedBorderColor: Color = AppColors.AccentGreen,
     onLongClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
@@ -56,7 +57,7 @@ fun TvFocusable(
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
         border = ClickableSurfaceDefaults.border(
-            focusedBorder = Border(BorderStroke(2.dp, AppColors.AccentGreen), shape = shape),
+            focusedBorder = Border(BorderStroke(2.dp, focusedBorderColor), shape = shape),
         ),
         content = { content() },
     )

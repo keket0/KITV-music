@@ -20,28 +20,28 @@
 
 ## 📺 界面预览
 
-![全屏播放器：旋转黑胶 + 逐行歌词 + 实时波形 + Master / FLAC 24bit/192kHz 音质标识](docs/screenshots/player-live.jpg)
+![电视版咖啡屋播放页：唱机 + 逐行歌词 + 琥珀金波形与控制栏](docs/screenshots/player-cafe.jpg)
 
-| 推荐首页：常驻正在播放面板 + 推荐卡片 | 搜索：多平台聚合 + MV/SQ/Hi-Res 角标 |
+| 电视版首页：歌手、每日 30 首与猜你喜欢 | 电视版播放队列：咖啡屋深棕面板 + 琥珀金高亮 |
 |:--:|:--:|
-| ![推荐首页](docs/screenshots/home.jpg) | ![搜索页](docs/screenshots/search.jpg) |
+| ![电视版首页](docs/screenshots/home.jpg) | ![电视版播放队列](docs/screenshots/player-queue.jpg) |
 
-| 扫码搜索：电视出码，手机/电脑打开即输 | 手机端输入页（局域网直连，无需装 App） |
-|:--:|:--:|
-| ![扫码搜索弹窗](docs/screenshots/qr-search.jpg) | <img src="docs/screenshots/phone-input.jpg" alt="手机扫码输入页" width="280"> |
+<p align="center">
+  <img src="docs/screenshots/mobile-player.jpg" alt="手机版播放页：QQ 绿控件 + 大圆黑胶 + 逐行歌词" width="320">
+</p>
+
+<p align="center">手机版播放页：QQ 绿控件 + 大圆黑胶 + 逐行歌词</p>
 
 ---
 
 ## 📥 下载安装
 
-前往 **[Releases](../../releases/latest)** 下载最新 APK，用 U 盘 / `adb install` 装到 Android TV 即可。
+前往 **[Releases](../../releases/latest)** 下载最新 APK。正式版只提供电视版和手机版两个包，请按设备选择：
 
-- **`kitv-music-x.y.z-universal-release.apk`** —— 通用包，不确定机型就下它（体积稍大，任意 ABI 都能装）。
-- **`kitv-music-x.y.z-arm64-v8a-release.apk`** —— 现代电视/盒子（2018 年后，64 位 ARM），体积更小。
-- **`kitv-music-x.y.z-armeabi-v7a-release.apk`** —— 老的 32 位 ARM 机型。
-- **`kitv-music-x.y.z-x86_64-release.apk`** —— x86 盒子 / Android TV 模拟器。
+- **`kitv-music-tv-x.y.z-armeabi-v7a-release.apk`** —— 电视版，32 位 ARM（armeabi-v7a）。
+- **`kitv-music-mobile-x.y.z-arm64-v8a-release.apk`** —— 手机 / 平板版，64 位 ARM（arm64-v8a）。
 
-> 安装：`adb connect <电视IP>` 后 `adb install kitv-music-x.y.z-universal-release.apk`；或把 APK 拷到 U 盘，用电视上的「文件管理器 / 安装包安装器」打开。首次安装需在系统设置里允许「未知来源 / 安装未知应用」。系统要求 Android 6.0+（minSdk 23）。
+> 电视安装：`adb connect <电视IP>` 后 `adb install kitv-music-tv-x.y.z-armeabi-v7a-release.apk`；或把 APK 拷到 U 盘，用电视上的「文件管理器 / 安装包安装器」打开。手机 / 平板直接下载对应 APK 安装。首次安装需在系统设置里允许「未知来源 / 安装未知应用」。系统要求 Android 6.0+（minSdk 23）。
 
 ---
 

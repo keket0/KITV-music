@@ -1,7 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- KITV音乐：浅白底 #F4F6F4，与 QQ 音乐风主题一致。前景是极光K2 透明图，
-     背景用纯色即可；旧的珊瑚橙渐变（上游 walkman 配色）已去掉。 -->
+<!-- KITV音乐新图标（Yang 2026-12-09 定：绿色那张，白 K 加音符）：背景是 logo 里的绿渐变
+     （左上深绿 #015522 → 右下亮绿 #7CFE26），前景是玻璃板 + 白 K（ic_launcher_foreground）。
+     前景 K 占前景层 37.5%，系统按安全区放大 1.64 倍后显示约 62%（KITV 1.2.7 同样比例）。
+     v2（2026-12-09）：玻璃板和 K 分开算尺寸——玻璃板单独占层 62%，圆角贴到安全区边上；
+     v1 整层缩到 72% 时玻璃板只有 57% 且 matting 的 alpha 太低（玻璃体几乎透明），电视上看着扁平、玻璃感没贴到边。 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="#F4F6F4" />
+    <gradient
+        android:angle="315"
+        android:startColor="#015522"
+        android:centerColor="#1A8A26"
+        android:endColor="#7CFE26"
+        android:type="linear" />
 </shape>

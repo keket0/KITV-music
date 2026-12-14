@@ -139,6 +139,28 @@ class AppContainer(val appContext: Context) {
     val coverCache: com.kitv.music.data.store.CoverCache by lazy {
         com.kitv.music.data.store.CoverCache(appContext)
     }
+    val cacheCleaner: com.kitv.music.data.store.CacheCleaner by lazy {
+        com.kitv.music.data.store.CacheCleaner(appContext, coverCache, lyricsFetcher)
+    }
+
+    /**
+     * 缓存到了间隔就自动清一次（启动 bootstrap 里设置加载完后调一次）。
+     * 第一次（lastCacheClearTime == 0）只记时间不清，避免刚升级上来就把缓存全清了。
+     */
+    suspend fun maybeAutoClearCache() {
+        val s = settingsStore.settings.value
+        val intervalMs = s.cacheAutoClearInterval.days * 24L * 3600L * 1000L
+        val now = System.currentTimeMillis()
+        val last = s.lastCacheClearTime
+        if (last == 0L) {
+            settingsStore.update { it.copy(lastCacheClearTime = now) }
+            return
+        }
+        if (now - last >= intervalMs) {
+            cacheCleaner.clearAll()
+            settingsStore.update { it.copy(lastCacheClearTime = now) }
+        }
+    }
     val downloadStore: com.kitv.music.data.store.DownloadStore by lazy {
         com.kitv.music.data.store.DownloadStore(appContext)
     }
@@ -383,6 +405,9 @@ class AppContainer(val appContext: Context) {
             coverCache.loadAll()
             downloadStore.loadAll()
             localFolderStore.loadAll()
+            // 缓存自动清理（Yang 2026-12-08 记下、2026-12-09 一起修）：设置加载完才查，
+            // 到了间隔就清一次；清失败也不影响启动。
+            runCatching { maybeAutoClearCache() }
 
             // Restore last session's queue + index + playing state. Run after scripts load so
             // any custom-source needed to resolve URLs is ready.

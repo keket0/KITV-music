@@ -49,6 +49,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
@@ -189,7 +190,7 @@ private fun RowAction(
  * Public so other surfaces (e.g. the player queue drawer) can reuse the same indicator.
  */
 @Composable
-internal fun MiniWaveform(modifier: Modifier = Modifier) {
+internal fun MiniWaveform(modifier: Modifier = Modifier, color: Color = AppColors.AccentGreen) {
     val bars = 6
     val transition = rememberInfiniteTransition(label = "row-eq")
     val phase by transition.animateFloat(
@@ -213,7 +214,7 @@ internal fun MiniWaveform(modifier: Modifier = Modifier) {
             val v = ((sin(phase * (1f + (i % 3) * 0.55f) + i * 0.7f) + 1f) / 2f)
             val h = (minH + (maxH - minH) * v).coerceAtLeast(2.dp.toPx())
             drawRoundRect(
-                color = AppColors.AccentGreen,
+                color = color,
                 topLeft = Offset(x, centerY - h / 2),
                 size = Size(barWidth, h),
                 cornerRadius = CornerRadius(barWidth / 2, barWidth / 2),

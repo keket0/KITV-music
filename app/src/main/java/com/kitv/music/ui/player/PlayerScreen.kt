@@ -991,11 +991,13 @@ private fun MvQueueDrawer(
     exit = slideOutHorizontally(targetOffsetX = { it }),
     modifier = modifier,
   ) {
-    Box(modifier = Modifier.fillMaxHeight().width(360.dp).background(AppColors.BgPanel.copy(alpha = 0.95f)).onFocusChanged { drawerHasFocus = it.hasFocus }) {
+    // 咖啡屋配色（Yang 2026-12-14：白底面板跟咖啡屋不搭）：深棕半透明透出一点底图，
+    // 米白字、当前歌琥珀金（跟底部栏 WaveformAmber 一个色）。位置/大小/遥控不动。
+    Box(modifier = Modifier.fillMaxHeight().width(360.dp).background(Color(0xFF1A120B).copy(alpha = 0.90f)).onFocusChanged { drawerHasFocus = it.hasFocus }) {
       Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Text(
           "播放队列 (${queue.size})",
-          color = AppColors.TextPrimary,
+          color = Color(0xFFF7EFE3),
           fontSize = 16.sp,
           fontWeight = FontWeight.Bold,
         )
@@ -1036,7 +1038,13 @@ private fun QueueRow(
   modifier: Modifier = Modifier,
   onClick: () -> Unit,
 ) {
-  TvFocusable(onClick = onClick, modifier = modifier.fillMaxWidth()) {
+  TvFocusable(
+    onClick = onClick,
+    modifier = modifier.fillMaxWidth(),
+    container = if (isCurrent) AppColors.WaveformAmber.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.06f),
+    focusedContainer = AppColors.WaveformAmber.copy(alpha = 0.24f),
+    focusedBorderColor = AppColors.WaveformAmber,
+  ) {
     Row(
       modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
@@ -1048,11 +1056,12 @@ private fun QueueRow(
         if (isCurrent) {
           com.kitv.music.ui.components.MiniWaveform(
             modifier = Modifier.size(width = 18.dp, height = 14.dp),
+            color = AppColors.WaveformAmber,
           )
         } else {
           Text(
             "${index + 1}",
-            color = AppColors.TextMuted,
+            color = Color(0xFF9A938A),
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
           )
@@ -1062,7 +1071,7 @@ private fun QueueRow(
       Column(modifier = Modifier.weight(1f)) {
         Text(
           track.name,
-          color = if (isCurrent) AppColors.AccentGreen else AppColors.TextPrimary,
+          color = if (isCurrent) AppColors.WaveformAmber else Color(0xFFF7EFE3),
           fontSize = 13.sp,
           fontWeight = FontWeight.SemiBold,
           maxLines = 1,
@@ -1070,7 +1079,7 @@ private fun QueueRow(
         )
         Text(
           track.singer,
-          color = AppColors.TextMuted,
+          color = if (isCurrent) Color(0xFFD8C9B0) else Color(0xFFB9C0BB),
           fontSize = 11.sp,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,

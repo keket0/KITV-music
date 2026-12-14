@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +35,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -300,6 +302,59 @@ fun MobileSettingsScreen(modifier: Modifier = Modifier) {
                     }
                     Text("点一行可以启用/停用这个源。", fontSize = 12.sp, color = AppColors.TextMuted)
                 }
+            }
+
+
+            SettingSection("缓存") {
+                // 缓存清理（Yang 2026-12-08 记下、2026-12-09 一起修）：清封面图、
+                // 歌词、播过的歌和 MV 缓存；账号、收藏、歌单、下载的歌、设置一个不动。
+                var cacheSize by remember { mutableStateOf<Long?>(null) }
+                var cacheResult by remember { mutableStateOf<String?>(null) }
+                LaunchedEffect(Unit) {
+                    cacheSize = withContext(Dispatchers.IO) { appContainer.cacheCleaner.computeSize() }
+                }
+                Text(
+                    cacheSize?.let { "当前缓存 " + com.kitv.music.data.store.formatCacheSize(it) + "（封面图、歌词、播过的歌和 MV 缓存）" }
+                        ?: "正在计算…",
+                    fontSize = 12.sp, color = AppColors.TextSecondary,
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = {
+                        scope.launch {
+                            cacheResult = "正在清理…"
+                            val cleared = withContext(Dispatchers.IO) { appContainer.cacheCleaner.clearAll() }
+                            cacheSize = withContext(Dispatchers.IO) { appContainer.cacheCleaner.computeSize() }
+                            cacheResult = "已清理 " + com.kitv.music.data.store.formatCacheSize(cleared)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.BrandPrimary),
+                ) {
+                    Text("清理缓存", fontSize = 14.sp)
+                }
+                cacheResult?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, fontSize = 12.sp, color = AppColors.TextSecondary)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("多久清除一次", fontSize = 14.sp, color = AppColors.TextPrimary)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.kitv.music.data.store.CacheAutoClearInterval.entries.forEach { interval ->
+                        if (settings.cacheAutoClearInterval == interval) {
+                            Button(
+                                onClick = {},
+                                colors = ButtonDefaults.buttonColors(containerColor = AppColors.BrandPrimary),
+                            ) { Text(interval.label, fontSize = 13.sp) }
+                        } else {
+                            OutlinedButton(
+                                onClick = { scope.launch { appContainer.settingsStore.update { it.copy(cacheAutoClearInterval = interval) } } },
+                            ) { Text(interval.label, fontSize = 13.sp, color = AppColors.BrandPrimary) }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("到了时间打开 App 就自动清一次；清缓存不丢账号、收藏、歌单和设置。", fontSize = 12.sp, color = AppColors.TextMuted)
             }
 
             SettingSection("检查更新") {

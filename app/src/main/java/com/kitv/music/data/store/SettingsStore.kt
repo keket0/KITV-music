@@ -31,6 +31,14 @@ enum class VinylColor(val label: String) {
     GOLD("琥珀金"),
 }
 
+/** 缓存自动清理间隔（Yang 2026-12-08 记下、2026-12-09 一起修）。默认一个月。 */
+@Serializable
+enum class CacheAutoClearInterval(val label: String, val days: Int) {
+    WEEK("一周", 7),
+    HALF_MONTH("15天", 15),
+    MONTH("一个月", 30),
+}
+
 @Serializable
 data class Settings(
     val preferredQuality: Quality = Quality.FLAC24,
@@ -62,6 +70,10 @@ data class Settings(
     /** 显示调试信息: app-wide switch for diagnostic UI (off by default). Currently: the player's
      *  status line (正在获取播放地址 / 播放失败已跳过 / 已换音源 …). Gate future debug UI on it too. */
     val showDebugInfo: Boolean = false,
+    /** 缓存多久自动清一次。到了时间打开 App 就自动清一次。 */
+    val cacheAutoClearInterval: CacheAutoClearInterval = CacheAutoClearInterval.MONTH,
+    /** 上次清理缓存的时间（epoch 毫秒）。0 = 还没记过，第一次只记时间不清缓存。 */
+    val lastCacheClearTime: Long = 0L,
     /** Absolute path of the chosen download root (a writable storage volume). null ⇒ default
      *  app-scoped Music dir on primary storage. See DownloadStore.availableRoots(). */
     val customDownloadDir: String? = null,

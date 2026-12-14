@@ -437,8 +437,9 @@ fun SettingsScreen(
             )
         }
 
-        // 并发数胶囊和批量下载开关并一行（1.0.12）：这一行是左栏最底下一行，
-        // 6 个胶囊和开关都挂 down = Cancel，按到底就停住，不会串到右栏。
+        // 并发数胶囊和批量下载开关并一行（1.0.12）。注意：这行以前是左栏最底下一行、
+        // 挂了 down = Cancel；2026-12-09 缓存卡加在它下面之后，Cancel 必须挪到缓存卡
+        // 最底下一行（多久清除一次），不然焦点到不了缓存卡。
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -449,7 +450,6 @@ fun SettingsScreen(
                     onClick = { scope.launch { appContainer.settingsStore.update { it.copy(maxConcurrentDownloads = n) } } },
                     selected = settings.maxConcurrentDownloads == n,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.focusProperties { down = FocusRequester.Cancel },
                 ) {
                     Text("$n", fontSize = 13.sp)
                 }
@@ -457,12 +457,69 @@ fun SettingsScreen(
             HalfToggle(
                 "已下载也按新音质重下",
                 settings.redownloadOnQualityChange,
-                Modifier.weight(1f).focusProperties { down = FocusRequester.Cancel },
+                Modifier.weight(1f),
             ) {
                 scope.launch { appContainer.settingsStore.update { it.copy(redownloadOnQualityChange = !it.redownloadOnQualityChange) } }
             }
         }
 
+                }
+
+                GroupCard("缓存") {
+                    // 缓存清理（Yang 2026-12-08 记下、2026-12-09 一起修）：清封面图、
+                    // 歌词、播过的歌和 MV 缓存；账号、收藏、歌单、下载的歌、设置一个不动。
+                    var cacheSize by remember { mutableStateOf<Long?>(null) }
+                    var cacheResult by remember { mutableStateOf<String?>(null) }
+                    LaunchedEffect(Unit) {
+                        cacheSize = withContext(Dispatchers.IO) { appContainer.cacheCleaner.computeSize() }
+                    }
+                    Section("缓存大小") {
+                        Text(
+                            cacheSize?.let { "当前缓存 " + com.kitv.music.data.store.formatCacheSize(it) + "（封面图、歌词、播过的歌和 MV 缓存）" }
+                                ?: "正在计算…",
+                            color = AppColors.TextSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    TvPill(
+                        modifier = focusRestore.modifierFor("cache:clear"),
+                        onClick = {
+                            scope.launch {
+                                cacheResult = "正在清理…"
+                                val cleared = withContext(Dispatchers.IO) { appContainer.cacheCleaner.clearAll() }
+                                cacheSize = withContext(Dispatchers.IO) { appContainer.cacheCleaner.computeSize() }
+                                cacheResult = "已清理 " + com.kitv.music.data.store.formatCacheSize(cleared)
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    ) {
+                        Text("清理缓存", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                    cacheResult?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(it, color = AppColors.TextSecondary, fontSize = 12.sp)
+                    }
+                    Section("多久清除一次") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.kitv.music.data.store.CacheAutoClearInterval.entries.forEach { interval ->
+                                TvPill(
+                                    modifier = focusRestore.modifierFor("cache:interval:${interval.name}")
+                                        .focusProperties { down = FocusRequester.Cancel },
+                                    onClick = { scope.launch { appContainer.settingsStore.update { it.copy(cacheAutoClearInterval = interval) } } },
+                                    selected = settings.cacheAutoClearInterval == interval,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(interval.label, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "到了时间打开 App 就自动清一次；清缓存不丢账号、收藏、歌单和设置。",
+                            color = AppColors.TextMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
                 }
             }
             // 右栏：音源 / 歌单 / 关于（1.0.16：两张卡整个对调，Yang 2026-11-30 点选；音源卡在上、歌单卡在下，每张卡里的东西全跟着走）

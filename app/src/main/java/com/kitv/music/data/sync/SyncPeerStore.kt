@@ -13,12 +13,13 @@ import java.util.UUID
 
 /**
  * 同步身份 + 配对设备，存在 filesDir/sync.json。
- * 本机 token 是启动时生成一次的随机串（之后一直用），二维码里带完整 token；
+ * 本机 token 是第一次启动时生成一次的随机串、写盘后一直用，重启不变；
  * 6 位同步码是 token 的前 6 位（小写 hex），给手动配对用 —— 局域网内、用户当面确认才有效。
  */
 class SyncPeerStore(context: Context) {
+    private val file = File(context.filesDir, "sync.json")
     private val store = JsonStore(
-        File(context.filesDir, "sync.json"),
+        file,
         SyncPeerData.serializer(),
         SyncPeerData(
             deviceId = UUID.randomUUID().toString(),
@@ -39,7 +40,13 @@ class SyncPeerStore(context: Context) {
     val data: StateFlow<SyncPeerData> = _data.asStateFlow()
 
     suspend fun loadAll() {
-        _data.value = withContext(Dispatchers.IO) { store.load() }
+        val loaded = withContext(Dispatchers.IO) { store.load() }
+        _data.value = loaded
+        // 盘上没有 sync.json（第一次启动）时把刚生成的身份写盘；
+        // 否则每次启动都生成一个新身份，同步码跟着变。
+        withContext(Dispatchers.IO) {
+            if (!file.exists()) store.save(loaded)
+        }
     }
 
     /** 本机 6 位同步码（token 前 6 位）。 */
