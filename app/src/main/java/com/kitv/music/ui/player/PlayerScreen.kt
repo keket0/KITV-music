@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.withFrameNanos
@@ -58,7 +59,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -82,6 +85,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import com.kitv.music.data.model.Quality
 import com.kitv.music.data.model.Track
 import com.kitv.music.playback.LyricParser
 import com.kitv.music.playback.RepeatMode
@@ -169,6 +173,11 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
 
   var showEqDialog by remember { mutableStateOf(false) }
   var showPicker by remember { mutableStateOf(false) }
+  var showQualityDialog by remember { mutableStateOf(false) }
+  var mvLoading by remember { mutableStateOf(false) }
+  val qualityFocus = remember { FocusRequester() }
+  // 进度条和控制栏共用同一份拉进度状态：焦点在按钮上长按左/右时，进度条预览跟着走。
+  val scrub = remember { ScrubState() }
 
   // 核心自适应算法：获取屏幕物理总高度（DP），彻底摆脱内部组件相互挤压的局限
   val configuration = androidx.compose.ui.platform.LocalConfiguration.current
@@ -178,7 +187,7 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   // 转速（45 秒一圈）沿用现有的，不动。
   val turntableSize = screenHeight * 0.58f
 
-  val wantsFocus = !state.isMv && !showMvQueue && !showEqDialog && !showPicker
+  val wantsFocus = !state.isMv && !showMvQueue && !showEqDialog && !showPicker && !showQualityDialog
   LaunchedEffect(wantsFocus) {
     if (wantsFocus) tryRequestFocus(playFocus)
   }
@@ -244,7 +253,14 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
   if (state.isMv) {
     Box(modifier = modifier.fillMaxSize().background(AppColors.BgDeep)) {
       AndroidView(
-        factory = { ctx -> PlayerView(ctx).apply { useController = true } },
+        factory = { ctx ->
+          // 播放器在 :playback 进程，PlayerView 绑的是远程 MediaController。
+          // 默认 SurfaceView 在这台电视上走硬件 overlay，截屏全黑且首帧遮罩
+          // 可能不撤；layout 里 surface_type=texture_view 让画面进正常合成层，
+          // 遮罩透明兜底（Media3 1.10 没有代码设 surface_type 的公开方法）。
+          android.view.LayoutInflater.from(ctx)
+            .inflate(R.layout.player_view_texture, null, false) as PlayerView
+        },
         update = { view -> view.player = remotePlayer },
         modifier = Modifier.fillMaxSize(),
       )
@@ -378,6 +394,7 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
             state.positionMs,
             state.durationMs,
             onSeek = { controller.seekTo(it) },
+            scrub = scrub,
             focusRequester = progressFocus,
             downFocusRequester = playFocus,
             colors = colors,
@@ -410,19 +427,34 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
             },
             onToggleFav = { showPicker = true },
             onMv = {
-              android.widget.Toast.makeText(context, "正在获取 MV…", android.widget.Toast.LENGTH_SHORT).show()
-              scope.launch {
-                val info = runCatching { appContainer.mvResolver.getMvUrl(track) }.getOrNull()
-                val url = info?.bestUrl()
-                if (url != null) {
-                  controller.playMvUrl(url)
-                } else {
-                  android.widget.Toast.makeText(context, "暂无可用 MV", android.widget.Toast.LENGTH_SHORT).show()
+              // 跨源找 MV 要几秒，防连点重复查；提示用长一点的，免得还没查完就消失看着像没反应。
+              if (!mvLoading) {
+                mvLoading = true
+                android.widget.Toast.makeText(context, "正在获取 MV…", android.widget.Toast.LENGTH_LONG).show()
+                scope.launch {
+                  try {
+                    val info = runCatching { appContainer.mvResolver.getMvUrl(track) }.getOrNull()
+                    val url = info?.bestUrl()
+                    if (url != null) {
+                      controller.playMvUrl(url)
+                    } else {
+                      android.widget.Toast.makeText(context, "暂无可用 MV", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                  } finally {
+                    mvLoading = false
+                  }
                 }
               }
             },
             onShowQueue = { showMvQueue = true },
             onTuneClick = { showEqDialog = true },
+            onQualityClick = { showQualityDialog = true },
+            positionMs = state.positionMs,
+            durationMs = state.durationMs,
+            onSeek = { controller.seekTo(it) },
+            scrub = scrub,
+            scrubEnabled = !showMvQueue && !showEqDialog && !showPicker && !showQualityDialog,
+            qualityFocusRequester = qualityFocus,
             // 控制栏上按一下方向键下：隐藏整栏，再按任意方向键/确认键唤回。
             onHideControls = { controlsVisible = false; manualHidden = true },
             playFocusRequester = playFocus,
@@ -467,6 +499,24 @@ fun PlayerScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
         track = track,
         onDismiss = { showPicker = false },
         showDownloadButton = true,
+      )
+    }
+    if (showQualityDialog) {
+      QualityDialog(
+        selected = settings.preferredQuality,
+        onSelect = { q ->
+          showQualityDialog = false
+          scope.launch {
+            appContainer.settingsStore.update { it.copy(preferredQuality = q) }
+            // 立刻按新音质重取当前歌（恢复进度和播放/暂停状态），角标随实际音质更新。
+            controller.applyQuality(q)
+            tryRequestFocus(qualityFocus)
+          }
+        },
+        onDismiss = {
+          showQualityDialog = false
+          scope.launch { tryRequestFocus(qualityFocus) }
+        },
       )
     }
   }
@@ -540,6 +590,59 @@ private fun EqualizerDialog(onDismiss: () -> Unit) {
   }
 }
 
+@Composable
+private fun QualityDialog(
+  selected: Quality,
+  onSelect: (Quality) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val activeRowFocus = remember { FocusRequester() }
+  LaunchedEffect(Unit) { tryRequestFocus(activeRowFocus) }
+  androidx.compose.ui.window.Dialog(
+    onDismissRequest = onDismiss,
+    properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Column(
+      modifier = Modifier
+        .width(360.dp)
+        .clip(RoundedCornerShape(16.dp))
+        .background(AppColors.BgPanel)
+        .padding(horizontal = 22.dp, vertical = 20.dp),
+    ) {
+      Text("播放音质", color = AppColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+      Spacer(Modifier.height(4.dp))
+      Text("选择后立即生效，当前歌曲按新音质继续播放", color = AppColors.TextSecondary, fontSize = 12.sp)
+      Spacer(Modifier.height(14.dp))
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // 与设置页同一套选项、同一顺序（低到高）。
+        Quality.orderedHighToLow.reversed().forEach { q ->
+          val active = q == selected
+          val rowModifier = Modifier
+            .fillMaxWidth()
+            .let { if (active) it.focusRequester(activeRowFocus) else it }
+          TvFocusable(onClick = { onSelect(q) }, modifier = rowModifier) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                q.displayName,
+                color = if (active) AppColors.AccentGreen else AppColors.TextPrimary,
+                fontSize = 14.sp,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+              )
+              if (active) {
+                Text("✓", color = AppColors.AccentGreen, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun TransportBar(
@@ -554,16 +657,23 @@ private fun TransportBar(
   onMv: () -> Unit,
   onShowQueue: () -> Unit,
   onTuneClick: () -> Unit,
+  onQualityClick: () -> Unit,
+  positionMs: Long,
+  durationMs: Long,
+  onSeek: (Long) -> Unit,
+  scrub: ScrubState,
+  scrubEnabled: Boolean,
   // 遥控器在控制栏上按一下方向键下，隐藏整栏（进度条 + 控制键），再按任意方向键/确认键唤回。
   onHideControls: () -> Unit = {},
   playFocusRequester: FocusRequester? = null,
   progressFocusRequester: FocusRequester? = null,
+  qualityFocusRequester: FocusRequester? = null,
   colors: PlayerColors = DarkPlayerColors,
 ) {
   val track = state.currentTrack
   val faved = track?.let { t -> love.tracks.any { it.id == t.id } } ?: false
   val tuneFocus = remember { FocusRequester() }
-  val qualityFocus = remember { FocusRequester() }
+  val qualityFocus = qualityFocusRequester ?: remember { FocusRequester() }
   val repeatFocus = remember { FocusRequester() }
   val prevFocus = remember { FocusRequester() }
   val playFocus = playFocusRequester ?: remember { FocusRequester() }
@@ -575,6 +685,23 @@ private fun TransportBar(
   // 控件（比如推荐页迷你播放条的上一曲，#24），所以控制栏每个方向都写死。
   // 音质标签只在成功播放过后才有（第一首就失败时没有），两侧的跳转按有无标签切换。
   val hasQuality = state.quality != null
+  val focusManager = LocalFocusManager.current
+  // 控制栏长按左/右拉进度：先记下按下方向和时间，短按松开时照常移焦点；
+  // 按住出现重复事件且超过阈值后转入拉进度（复用进度条同一份 ScrubState）。
+  var pendingScrubDir by remember { mutableStateOf(0) }
+  var pendingScrubAt by remember { mutableStateOf(0L) }
+  val latestPositionMs by rememberUpdatedState(positionMs)
+  // 有些遥控器长按不发重复事件：按下超过阈值还没松开，定时转入拉进度。
+  LaunchedEffect(pendingScrubDir, pendingScrubAt, scrubEnabled) {
+    val dir = pendingScrubDir
+    if (dir != 0 && scrubEnabled && durationMs > 0) {
+      delay(SCRUB_LONG_PRESS_MS)
+      if (pendingScrubDir == dir && scrub.dir == 0) {
+        scrub.begin(dir, latestPositionMs, pendingScrubAt)
+        pendingScrubDir = 0
+      }
+    }
+  }
 
   // 向下拦住（控制栏在最底部），向上统一回进度条。
   // 在控制栏上按一下方向键下：隐藏整栏（进度条 + 控制键），再按任意方向键/确认键唤回。
@@ -585,8 +712,74 @@ private fun TransportBar(
     }.onPreviewKeyEvent { e ->
       if (e.key == Key.DirectionDown && e.type == KeyEventType.KeyDown) {
         onHideControls()
-        true
-      } else false
+        return@onPreviewKeyEvent true
+      }
+      val dir = when (e.key) {
+        Key.DirectionLeft -> -1
+        Key.DirectionRight -> 1
+        else -> return@onPreviewKeyEvent false
+      }
+      // 队列抽屉 / EQ / 收藏 / 音质弹窗打开时不抢左/右键；已经在拉的先落点。
+      if (!scrubEnabled || durationMs <= 0) {
+        if (e.type == KeyEventType.KeyUp && scrub.dir != 0) {
+          scrub.commit(durationMs, onSeek)
+          pendingScrubDir = 0
+          return@onPreviewKeyEvent true
+        }
+        return@onPreviewKeyEvent false
+      }
+      val now = android.os.SystemClock.uptimeMillis()
+      when (e.type) {
+        KeyEventType.KeyDown -> {
+          when {
+            scrub.dir != 0 -> {
+              scrub.lastKeyAt = now
+              scrub.dir = dir
+            }
+            e.nativeKeyEvent.repeatCount == 0 -> {
+              pendingScrubDir = dir
+              pendingScrubAt = now
+            }
+            pendingScrubDir == dir && now - pendingScrubAt >= SCRUB_LONG_PRESS_MS -> {
+              scrub.begin(dir, positionMs, pendingScrubAt)
+              pendingScrubDir = 0
+            }
+          }
+          // 左/右键在控制栏全吞：短按松开时手动移焦点，长按转拉进度，
+          // 避免系统焦点先一路跑到最左/最右。
+          true
+        }
+        KeyEventType.KeyUp -> {
+          when {
+            scrub.dir != 0 -> {
+              scrub.commit(durationMs, onSeek)
+              pendingScrubDir = 0
+              true
+            }
+            pendingScrubDir == dir && now - pendingScrubAt >= SCRUB_LONG_PRESS_MS -> {
+              // 长按没等到重复事件/定时触发就松开了：按住时长直接算落点。
+              val heldSec = (now - pendingScrubAt) / 1000f
+              val distance = SCRUB_BASE_PER_SEC * heldSec +
+                0.5f * SCRUB_ACCEL_PER_SEC2 * heldSec * heldSec
+              scrub.begin(dir, positionMs, pendingScrubAt)
+              scrub.previewMs = (positionMs + dir * distance.toLong())
+                .coerceIn(0L, durationMs)
+              scrub.commit(durationMs, onSeek)
+              pendingScrubDir = 0
+              true
+            }
+            pendingScrubDir == dir -> {
+              pendingScrubDir = 0
+              focusManager.moveFocus(
+                if (dir < 0) FocusDirection.Left else FocusDirection.Right,
+              )
+              true
+            }
+            else -> false
+          }
+        }
+        else -> false
+      }
     },
   ) {
     Row(
@@ -607,7 +800,7 @@ private fun TransportBar(
       val displayed = com.kitv.music.playback.displayQuality(state.quality, audioSpec)
       displayed?.let { q ->
         TvPill(
-          onClick = { },
+          onClick = onQualityClick,
           selected = true,
           accent = colors.accent,
           focusRequester = qualityFocus,
@@ -744,6 +937,40 @@ private const val SCRUB_BASE_PER_SEC = 6_000f
 private const val SCRUB_MAX_PER_SEC = 60_000f
 private const val SCRUB_ACCEL_PER_SEC2 = 40_000f
 private const val SCRUB_RELEASE_TIMEOUT_MS = 1_000L
+/** 控制栏长按左/右超过这个时长转入拉进度；短于它松开就是移焦点。 */
+private const val SCRUB_LONG_PRESS_MS = 250L
+
+/**
+ * 拉进度状态，进度条获焦和控制栏长按共用一份。
+ * 短按（进度条上）5 秒一步；长按预览加速移动，松开才真正 seek。
+ */
+private class ScrubState {
+  var dir by mutableStateOf(0)
+  var previewMs by mutableStateOf(0L)
+  var startPos by mutableStateOf(0L)
+  var startAt by mutableStateOf(0L)
+  var lastKeyAt by mutableStateOf(0L)
+
+  fun begin(dir: Int, positionMs: Long, startedAt: Long = android.os.SystemClock.uptimeMillis()) {
+    startPos = positionMs
+    previewMs = positionMs
+    startAt = startedAt
+    lastKeyAt = android.os.SystemClock.uptimeMillis()
+    this.dir = dir
+  }
+
+  fun commit(durationMs: Long, onSeek: (Long) -> Unit) {
+    if (dir == 0) return
+    val held = android.os.SystemClock.uptimeMillis() - startAt
+    val target = if (held <= SCRUB_TAP_MS) {
+      (startPos + dir * SCRUB_TAP_STEP_MS).coerceIn(0L, durationMs)
+    } else {
+      previewMs.coerceIn(0L, durationMs)
+    }
+    onSeek(target)
+    dir = 0
+  }
+}
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -751,45 +978,33 @@ private fun ProgressBar(
   positionMs: Long,
   durationMs: Long,
   onSeek: (Long) -> Unit,
+  scrub: ScrubState,
   focusRequester: FocusRequester,
   downFocusRequester: FocusRequester,
   colors: PlayerColors = DarkPlayerColors,
 ) {
   var focused by remember { mutableStateOf(false) }
-  var scrubDir by remember { mutableStateOf(0) }
-  var previewMs by remember { mutableStateOf(0L) }
-  var scrubStartPos by remember { mutableStateOf(0L) }
-  var scrubStartAt by remember { mutableStateOf(0L) }
-  var lastKeyAt by remember { mutableStateOf(0L) }
 
-  fun commit() {
-    if (scrubDir == 0) return
-    val held = android.os.SystemClock.uptimeMillis() - scrubStartAt
-    val target = if (held <= SCRUB_TAP_MS) {
-      (scrubStartPos + scrubDir * SCRUB_TAP_STEP_MS).coerceIn(0L, durationMs)
-    } else {
-      previewMs.coerceIn(0L, durationMs)
-    }
-    onSeek(target)
-    scrubDir = 0
-  }
+  fun commit() = scrub.commit(durationMs, onSeek)
 
-  LaunchedEffect(scrubDir) {
-    if (scrubDir == 0) return@LaunchedEffect
+  LaunchedEffect(scrub.dir) {
+    if (scrub.dir == 0) return@LaunchedEffect
     var lastT = android.os.SystemClock.uptimeMillis()
-    while (scrubDir != 0) {
+    while (scrub.dir != 0) {
       withFrameNanos { }
       val now = android.os.SystemClock.uptimeMillis()
       val dt = (now - lastT).coerceAtLeast(0L)
       lastT = now
-      val heldSec = (now - scrubStartAt) / 1000f
+      val heldSec = (now - scrub.startAt) / 1000f
       val speed = (SCRUB_BASE_PER_SEC + SCRUB_ACCEL_PER_SEC2 * heldSec).coerceAtMost(SCRUB_MAX_PER_SEC)
-      previewMs = (previewMs + scrubDir * speed * (dt / 1000f)).toLong().coerceIn(0L, durationMs)
-      if (now - lastKeyAt > SCRUB_RELEASE_TIMEOUT_MS) commit()
+      scrub.previewMs = (scrub.previewMs + scrub.dir * speed * (dt / 1000f)).toLong().coerceIn(0L, durationMs)
+      if (now - scrub.lastKeyAt > SCRUB_RELEASE_TIMEOUT_MS) commit()
     }
   }
 
-  val shownMs = if (scrubDir != 0) previewMs else positionMs
+  val shownMs = if (scrub.dir != 0) scrub.previewMs else positionMs
+  // 控制栏长按拉进度时进度条也变粗、时间变绿，看得出正在拉。
+  val highlighted = focused || scrub.dir != 0
   val fraction = if (durationMs > 0) (shownMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
   Column(
     modifier = Modifier
@@ -803,7 +1018,7 @@ private fun ProgressBar(
       }
       .onFocusChanged { fs ->
         focused = fs.isFocused
-        if (!fs.isFocused && scrubDir != 0) commit()
+        if (!fs.isFocused && scrub.dir != 0) commit()
       }
       .onPreviewKeyEvent { evt ->
         if (durationMs <= 0) return@onPreviewKeyEvent false
@@ -814,13 +1029,12 @@ private fun ProgressBar(
         }
         when (evt.type) {
           KeyEventType.KeyDown -> {
-            lastKeyAt = android.os.SystemClock.uptimeMillis()
-            if (scrubDir == 0) {
-              scrubStartPos = positionMs
-              previewMs = positionMs
-              scrubStartAt = lastKeyAt
+            if (scrub.dir == 0) {
+              scrub.begin(dir, positionMs)
+            } else {
+              scrub.lastKeyAt = android.os.SystemClock.uptimeMillis()
+              scrub.dir = dir
             }
-            scrubDir = dir
             true
           }
           KeyEventType.KeyUp -> {
@@ -834,9 +1048,9 @@ private fun ProgressBar(
     Box(
       modifier = Modifier
         .fillMaxWidth()
-        .height(if (focused) 6.dp else 3.dp)
+        .height(if (highlighted) 6.dp else 3.dp)
         .clip(RoundedCornerShape(3.dp))
-        .background(if (focused) colors.trackFocused else colors.track),
+        .background(if (highlighted) colors.trackFocused else colors.track),
     ) {
       Box(
         modifier = Modifier
@@ -848,9 +1062,9 @@ private fun ProgressBar(
     Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
       Text(
         fmt(shownMs),
-        color = if (focused) AppColors.AccentGreen else colors.textMuted,
+        color = if (highlighted) AppColors.AccentGreen else colors.textMuted,
         fontSize = 11.sp,
-        fontWeight = if (focused) FontWeight.Bold else FontWeight.Normal,
+        fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Normal,
       )
       Text(fmt(durationMs), color = colors.textMuted, fontSize = 11.sp)
     }

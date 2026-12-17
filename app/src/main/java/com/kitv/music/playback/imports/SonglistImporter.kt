@@ -40,6 +40,8 @@ object SonglistImporter {
     private val rules: List<Pair<SourceID, List<Regex>>> = listOf(
         SourceID.WY to listOf(
             Regex("music\\.163\\.com[^\\s]*?[?#&]id=(\\d+)", RegexOption.IGNORE_CASE),
+            // 路径式：music.163.com/playlist/123456
+            Regex("music\\.163\\.com/playlist/(\\d+)", RegexOption.IGNORE_CASE),
         ),
         SourceID.TX to listOf(
             Regex("y\\.qq\\.com/n/ryqq/playlist/(\\d+)", RegexOption.IGNORE_CASE),
@@ -47,6 +49,9 @@ object SonglistImporter {
             Regex("y\\.qq\\.com[^\\s]*?/playsquare/(\\d+)", RegexOption.IGNORE_CASE),
             // iPhone 微信分享的新格式：i2.y.qq.com/n3/other/pages/details/playlist.html?...&id=123
             Regex("qq\\.com[^\\s]*?playlist\\.html[^\\s]*?[?#&]id=(\\d+)", RegexOption.IGNORE_CASE),
+            // 老格式：y.qq.com/n/yqq/playlist/123.html；带 dissid 参数的分享页
+            Regex("y\\.qq\\.com/n/yqq/playlist/(\\d+)", RegexOption.IGNORE_CASE),
+            Regex("qq\\.com[^\\s]*?[?&]dissid=(\\d+)", RegexOption.IGNORE_CASE),
         ),
         SourceID.KG to listOf(
             Regex("kugou\\.com/songlist/(\\d+)", RegexOption.IGNORE_CASE),
@@ -56,10 +61,16 @@ object SonglistImporter {
             Regex("kugou\\.com[^\\s]*?[?&]global_collection_id=([0-9A-Fa-f]+)", RegexOption.IGNORE_CASE),
             // 概念版短链 t1.kugou.com/xxxx —— id 存整条短链，fetchDetail 联网解析成 collection_ id
             Regex("(https?://t1\\.kugou\\.com/[0-9A-Za-z]+)", RegexOption.IGNORE_CASE),
+            // 老格式：kugou.com/yy/special/single/123.html（id 就是 specialid，fetchDetail 同路）
+            Regex("kugou\\.com/yy/special/single/(\\d+)", RegexOption.IGNORE_CASE),
         ),
         SourceID.KW to listOf(
             Regex("kuwo\\.cn[^\\s]*?/playlist_detail/(\\d+)", RegexOption.IGNORE_CASE),
             Regex("kuwo\\.cn[^\\s]*?[?&]pid=(\\d+)", RegexOption.IGNORE_CASE),
+            // 波点音乐分享：h5app.kuwo.cn/m/bodian/collection.html?uid=..&playlistId=59525916&source=5
+            // （2026-12-17 Yang 发来没法导入——以前只认上面两种，这个格式直接报未识别；
+            // id 取 playlistId，取歌走波点 bd-api，见 SonglistCatalog.KuwoSonglist）
+            Regex("kuwo\\.cn[^\\s]*?[?&]playlistId=(\\d+)", RegexOption.IGNORE_CASE),
         ),
     )
 

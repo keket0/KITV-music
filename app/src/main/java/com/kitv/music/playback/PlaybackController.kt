@@ -102,6 +102,15 @@ class PlaybackController(
      *  successful play, on a fresh playAt(), or once we've given up and skipped to next. */
     private var networkRetryCount: Int = 0
 
+    /** 进 MV 前音频播到的位置，退出 MV 恢复用。 */
+    private var mvResumePositionMs: Long = 0
+    private var mvResumeTrackId: String? = null
+    /** 退出 MV 后等音频 READY 再 seek 的目标（解析是异步的，立刻 seek 没用）。 */
+    private var pendingSeekMs: Long = 0
+    private var pendingSeekTrackId: String? = null
+    /** 换音质重取当前歌时，原来暂停的，READY 后恢复暂停，别自己播起来。 */
+    private var pendingPauseAfterReady: Boolean = false
+
     /** Cross-source retry already attempted for this track id (play-time failure path).
      *  One attempt per track: if the other platform's URL is bad too, we advance instead
      *  of bouncing between platforms forever. Reset on a fresh playAt(). */
@@ -313,7 +322,30 @@ class PlaybackController(
             if (!isPlaying) _audioLevel.value = 0f
         }
 
+        override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+            if (_state.value.isMv) {
+                android.util.Log.d(
+                    "PlaybackController",
+                    "MV video size ${videoSize.width}x${videoSize.height} " +
+                        "unappliedRotation=${videoSize.unappliedRotationDegrees}",
+                )
+            }
+        }
+
+        override fun onRenderedFirstFrame() {
+            if (_state.value.isMv) {
+                android.util.Log.d("PlaybackController", "MV rendered first frame")
+            }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (_state.value.isMv) {
+                android.util.Log.d(
+                    "PlaybackController",
+                    "MV state=$playbackState pos=${player?.currentPosition} " +
+                        "duration=${player?.duration} playing=${player?.isPlaying}",
+                )
+            }
             if (playbackState == Player.STATE_ENDED) {
                 if (_state.value.isMv) exitMv() else handleEnded()
             }
@@ -328,12 +360,34 @@ class PlaybackController(
                 // Real failures still surface via error / failAndAdvance (a failed track
                 // never reaches READY, so its warning is untouched here).
                 _state.value = _state.value.copy(durationMs = (player?.duration ?: 0L).coerceAtLeast(0), warning = null)
-                // Start resolving the next track in the background while this one plays.
-                preloadNext()
+                if (!_state.value.isMv) {
+                    // 退出 MV 回音频：跳回进 MV 前的进度，别从头播。
+                    if (pendingSeekTrackId != null &&
+                        pendingSeekTrackId == _state.value.currentTrack?.id
+                    ) {
+                        val seekMs = pendingSeekMs
+                        val pauseAfter = pendingPauseAfterReady
+                        pendingSeekMs = 0
+                        pendingSeekTrackId = null
+                        pendingPauseAfterReady = false
+                        if (seekMs > 0) runCatching { player?.seekTo(seekMs) }
+                        if (pauseAfter) runCatching { player?.pause() }
+                    }
+                    // Start resolving the next track in the background while this one plays.
+                    preloadNext()
+                }
             }
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            // MV 播失败：退出 MV 回音频并提示，绝不能走下面音频的降级/换源/跳歌
+            // （以前没这道隔离，MV 一报错就会去换源重播音频、界面还卡在黑屏视频页）。
+            if (_state.value.isMv) {
+                android.util.Log.w("PlaybackController", "MV play error: ${error.errorCodeName}", error)
+                android.widget.Toast.makeText(appContext, "MV 播放失败", android.widget.Toast.LENGTH_SHORT).show()
+                exitMv()
+                return
+            }
             // Format/codec rejections are the "encrypted .mgg" / "actually MP3 not FLAC" case
             // from spec §3 — re-cascade from one tier below the current attempt. Network /
             // unauthorized errors get surfaced as-is.
@@ -1044,7 +1098,31 @@ class PlaybackController(
     }
 
     fun seekTo(ms: Long) {
-        player?.seekTo(ms.coerceAtLeast(0))
+        val target = ms.coerceAtLeast(0)
+        player?.seekTo(target)
+        // 立刻同步界面位置，暂停拉进度松手就落到新位置，不等播放才刷新。
+        _state.value = _state.value.copy(positionMs = target)
+    }
+
+    /**
+     * 播放页选音质立即生效：按新音质重取当前歌，恢复原来的进度和播放/暂停状态，
+     * 角标随实际取到的音质更新（源给不到所选档位时按现有级联降档，角标显示实际的）。
+     */
+    fun applyQuality(quality: Quality) {
+        preferredQuality = quality
+        val s = _state.value
+        val track = s.currentTrack ?: return
+        if (s.isMv) return
+        val pos = (player?.currentPosition ?: s.positionMs).coerceAtLeast(0)
+        val wasPlaying = s.isPlaying
+        // 预载的可能是旧音质地址，清掉免得重取时又拿回旧的。
+        preloadJob?.cancel()
+        preloadCache.clear()
+        preloadedForIndex = -1
+        playAt(s.index)
+        pendingSeekMs = pos
+        pendingSeekTrackId = track.id
+        pendingPauseAfterReady = !wasPlaying
     }
 
     fun setRepeatMode(mode: RepeatMode) { _state.value = _state.value.copy(repeatMode = mode) }
@@ -1068,20 +1146,56 @@ class PlaybackController(
     /** Play an MV video url on the same player (UI attaches a PlayerView for output). */
     fun playMvUrl(url: String) {
         resolveJob?.cancel()
+        // 记下音频进度，退出 MV 时恢复（以前退出就从头播整首歌）。
+        mvResumePositionMs = (player?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0)
+        mvResumeTrackId = _state.value.currentTrack?.id
         _state.value = _state.value.copy(isMv = true, resolving = false, error = null)
         scope.launch {
-            val remote = awaitPlayer() ?: return@launch
-            remote.setMediaItem(MediaItem.fromUri(url))
+            val remote = awaitPlayer() ?: run {
+                if (_state.value.isMv) {
+                    android.widget.Toast.makeText(appContext, "MV 播放失败", android.widget.Toast.LENGTH_SHORT).show()
+                    exitMv()
+                }
+                return@launch
+            }
+            // 带上容器类型提示：酷狗 MV 是 .mkv、网易/QQ 是 .mp4，地址路径不带
+            // 后缀时 ExoPlayer 靠这个选解析器，别让它猜错当音频播。
+            val mime = when {
+                url.substringBefore('?').endsWith(".mkv", ignoreCase = true) ->
+                    androidx.media3.common.MimeTypes.VIDEO_MATROSKA
+                url.substringBefore('?').endsWith(".mp4", ignoreCase = true) ->
+                    androidx.media3.common.MimeTypes.VIDEO_MP4
+                else -> null
+            }
+            val track = _state.value.currentTrack
+            remote.setMediaItem(
+                MediaItem.Builder()
+                    .setUri(url)
+                    .apply { mime?.let { setMimeType(it) } }
+                    .setMediaMetadata(
+                        MediaMetadata.Builder()
+                            .setTitle(track?.name)
+                            .setArtist(track?.singer)
+                            .build(),
+                    )
+                    .build(),
+            )
             remote.prepare()
             remote.playWhenReady = true
         }
     }
 
-    /** Exit MV and resume the current audio track. */
+    /** Exit MV and resume the current audio track at the position it left off. */
     fun exitMv() {
         if (!_state.value.isMv) return
         _state.value = _state.value.copy(isMv = false)
         playAt(_state.value.index)
+        if (mvResumeTrackId != null && mvResumeTrackId == _state.value.currentTrack?.id) {
+            pendingSeekMs = mvResumePositionMs
+            pendingSeekTrackId = mvResumeTrackId
+        }
+        mvResumePositionMs = 0
+        mvResumeTrackId = null
     }
 
     // MARK: - internals
@@ -1111,7 +1225,13 @@ class PlaybackController(
         scope.launch {
             while (true) {
                 val remote = player
-                if (remote?.isPlaying == true || _state.value.isMv) {
+                // 暂停时也要同步位置：暂停拉进度/换音质后界面时间要跟上，
+                // 不然进度条停在旧位置（2026-12-18 电视实测）。值没变时
+                // StateFlow 等值不发新值，不会每秒重组。
+                if (remote != null && (remote.isPlaying || _state.value.isMv ||
+                        (remote.duration > 0 &&
+                            kotlin.math.abs(remote.currentPosition - _state.value.positionMs) > 1000))
+                ) {
                     _state.value = _state.value.copy(
                         positionMs = (remote?.currentPosition ?: 0L).coerceAtLeast(0),
                         durationMs = (remote?.duration ?: 0L).coerceAtLeast(0),

@@ -71,7 +71,7 @@ class AppContainer(val appContext: Context) {
     val songlists by lazy { Songlists(catalogHttp) }
     /** Backs the recommend (discover) right column — heroes / recommendations / boards. */
     val homeStore by lazy { com.kitv.music.ui.recommend.HomeStore(songlists, boards, java.io.File(appContext.filesDir, "home-cache.json")) }
-    val mvResolver by lazy { MvResolver(catalogHttp) }
+    val mvResolver by lazy { MvResolver(catalogHttp, catalogs) }
 
     private val scriptHttp by lazy { ScriptHttpClient(httpClient) }
     private val builtInResolver by lazy { BuiltInResolver(httpClient) }

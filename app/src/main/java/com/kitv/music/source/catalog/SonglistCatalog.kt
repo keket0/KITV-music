@@ -119,8 +119,13 @@ private class KuwoSonglist(private val http: CatalogHttp) : SonglistService {
     override suspend fun fetchDetail(list: SonglistInfo): SonglistDetail {
         val url = "http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid=${list.id}&pn=0&rn=300&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&vipver=MUSIC_9.0.5.0_W1&newver=1"
         val json = runCatching { JSONObject(http.getText(url, mapOf("User-Agent" to UA))) }.getOrNull()
-            ?: return SonglistDetail(list, emptyList())
-        if (json.optString("result") != "ok") return SonglistDetail(list, emptyList())
+        // 波点音乐的歌单（collection.html?playlistId=..）在 nplserver 上是空的
+        // （result=ok 但 musiclist=[]、ispub=false），要走波点自己的 bd-api 取。
+        if (json == null || json.optString("result") != "ok" ||
+            (json.optJSONArray("musiclist")?.length() ?: 0) == 0
+        ) {
+            return fetchDetailBodian(list)
+        }
         val ml = json.optJSONArray("musiclist") ?: return SonglistDetail(list, emptyList())
         val raw = (0 until ml.length()).mapNotNull { build(ml.optJSONObject(it)) }
         val tracks = fillKuwoCovers(http, raw)
@@ -131,6 +136,87 @@ private class KuwoSonglist(private val http: CatalogHttp) : SonglistService {
             trackCount = json.optInt("total").takeIf { it > 0 } ?: tracks.size,
         )
         return SonglistDetail(updated, tracks)
+    }
+
+    /**
+     * 波点音乐歌单详情（bd-api.kuwo.cn，2026-12-17 按 Yang 的分享链接实测）：
+     * info + musicList 分页（pn 从 1 起、rn=100；每页会滤掉下架歌，
+     * 实际拿到的小于 total，翻到空页或覆盖 total 为止）。
+     * 必须带 plat=h5 头，不带回 402。
+     */
+    private suspend fun fetchDetailBodian(list: SonglistInfo): SonglistDetail {
+        val headers = mapOf(
+            "User-Agent" to UA,
+            "Referer" to "https://h5app.kuwo.cn/m/bodian/collection.html",
+            "plat" to "h5",
+            "ver" to "",
+        )
+        val info = runCatching {
+            JSONObject(http.getText(
+                "https://bd-api.kuwo.cn/api/service/playlist/info/${list.id}?source=5", headers,
+            )).optJSONObject("data")
+        }.getOrNull()
+        val tracks = mutableListOf<Track>()
+        val seen = HashSet<String>()
+        var total = info?.optInt("musicCount") ?: 0
+        var pn = 1
+        while (pn <= 30) {
+            val data = runCatching {
+                JSONObject(http.getText(
+                    "https://bd-api.kuwo.cn/api/service/playlist/${list.id}/musicList?source=5&pn=$pn&rn=100",
+                    headers,
+                )).optJSONObject("data")
+            }.getOrNull() ?: break
+            if (total <= 0) total = data.optInt("total")
+            val arr = data.optJSONArray("list") ?: break
+            if (arr.length() == 0) break
+            for (i in 0 until arr.length()) {
+                buildBodian(arr.optJSONObject(i))?.let { if (seen.add(it.id)) tracks.add(it) }
+            }
+            if (total > 0 && pn * 100 >= total) break
+            pn++
+        }
+        if (tracks.isEmpty()) return SonglistDetail(list, emptyList())
+        val updated = list.copy(
+            name = info?.optString("name")?.ifEmpty { null } ?: list.name,
+            author = info?.optString("creatorName")?.ifEmpty { null } ?: list.author,
+            picURL = info?.optString("pic")?.ifEmpty { null } ?: list.picURL,
+            trackCount = tracks.size,
+        )
+        return SonglistDetail(updated, tracks)
+    }
+
+    private fun buildBodian(d: JSONObject?): Track? {
+        d ?: return null
+        val id = d.opt("id")?.toString()?.ifEmpty { null } ?: return null
+        val qs = mutableListOf<Quality>()
+        val audios = d.optJSONArray("audios")
+        for (i in 0 until (audios?.length() ?: 0)) {
+            val a = audios?.optJSONObject(i) ?: continue
+            when (a.optString("bitrate")) {
+                "4000" -> qs.add(Quality.FLAC24)
+                "2000" -> qs.add(Quality.FLAC)
+                "320" -> qs.add(Quality.K320)
+                "128" -> qs.add(Quality.K128)
+            }
+        }
+        if (qs.isEmpty()) { qs.add(Quality.K128); qs.add(Quality.K320) }
+        val extras = mutableMapOf<String, String>()
+        if (d.optInt("isMv") == 1) extras["mvId"] = id
+        return Track(
+            id = Track.makeID(SourceID.KW, id),
+            name = decode(d.optString("name", "未知")),
+            singer = decode(d.optString("artist")).ifEmpty { "未知歌手" },
+            albumName = decode(d.optString("album")).ifEmpty { null },
+            albumId = d.opt("albumId")?.toString()?.ifEmpty { null },
+            source = SourceID.KW,
+            songmid = id,
+            duration = d.optInt("duration").takeIf { it > 0 },
+            picURL = d.optString("albumPic120").ifEmpty { null }
+                ?: d.optString("albumPic").ifEmpty { null },
+            qualities = qs.distinct(),
+            extras = extras,
+        )
     }
 
     private fun build(d: JSONObject?): Track? {

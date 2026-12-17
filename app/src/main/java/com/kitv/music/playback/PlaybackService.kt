@@ -15,6 +15,9 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.RendererCapabilities
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
+import androidx.media3.common.Format
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -27,7 +30,9 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.kitv.music.di.CrashDiagnostics
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegAudioRenderer
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoRenderer
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 
 /**
@@ -330,6 +335,43 @@ class PlaybackService : MediaSessionService() {
                     .build()
             }
 
+            override fun buildAudioRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                audioSink: AudioSink,
+                eventHandler: Handler,
+                eventListener: AudioRendererEventListener,
+                out: ArrayList<Renderer>,
+            ) {
+                // 先只建平台 MediaCodec 音频渲染器，再把 FFmpeg 插到最前面
+                // （跟 NextRenderersFactory 的 PREFER 同序：FFmpeg 优先、平台兜底），
+                // 但 FFmpeg 那份包一层：Vorbis 不让它接。
+                // 2026-12-18 电视实测酷狗 MV（mkv，H.264+Vorbis）：FFmpeg Vorbis
+                // 解码器能初始化却永远不出声，播放时钟不走、画面冻在第一帧
+                // （黑屏+酷狗 logo 就是这么来的，视频解码本身没问题）。
+                // Vorbis 改走平台解码器（c2/OMX vorbis），其余格式照旧 FFmpeg 优先。
+                super.buildAudioRenderers(
+                    context,
+                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,
+                    mediaCodecSelector,
+                    enableDecoderFallback,
+                    audioSink,
+                    eventHandler,
+                    eventListener,
+                    out,
+                )
+                if (preferFfmpeg) {
+                    out.add(
+                        0,
+                        VorbisSkippingRenderer(
+                            FfmpegAudioRenderer(eventHandler, eventListener, audioSink),
+                        ),
+                    )
+                }
+            }
+
             override fun buildVideoRenderers(
                 context: Context,
                 extensionRendererMode: Int,
@@ -340,9 +382,9 @@ class PlaybackService : MediaSessionService() {
                 allowedVideoJoiningTimeMs: Long,
                 out: ArrayList<Renderer>,
             ) {
-                // MV 视频不走 FFmpeg 软解（仍走硬解，软解 1080p 在盒子上会卡）：
-                // 只给音频加 FFmpeg，视频这里传 OFF，让 NextRenderersFactory 跳过
-                // FfmpegVideoRenderer。
+                // 视频硬解优先、FFmpeg 软解兜底（2026-12-18：酷狗 MV 黑屏的根子是
+                // Vorbis 音频卡住时钟，不是视频解码；硬解 960x540/1080p 都比软解
+                // 省力，FFmpeg 排后面只在硬解不支持时才被选）。
                 super.buildVideoRenderers(
                     context,
                     DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,
@@ -353,6 +395,16 @@ class PlaybackService : MediaSessionService() {
                     allowedVideoJoiningTimeMs,
                     out,
                 )
+                if (preferFfmpeg) {
+                    out.add(
+                        FfmpegVideoRenderer(
+                            allowedVideoJoiningTimeMs,
+                            eventHandler,
+                            eventListener,
+                            50,
+                        ),
+                    )
+                }
             }
         }.apply {
             // FFmpeg 优先：扩展渲染器排在平台 MediaCodec 前面；关掉就是纯平台解码
@@ -418,4 +470,27 @@ class PlaybackService : MediaSessionService() {
             .build()
         return player
     }
+}
+
+
+/**
+ * 包住 FFmpeg 音频渲染器，只改一件事：Vorbis 报不支持，让平台 MediaCodec
+ * vorbis 解码器接（原因见 buildAudioRenderers 注释：FFmpeg Vorbis 在这台
+ * 电视上初始化后不出声，酷狗 MV 时钟卡死冻在第一帧）。
+ * 其余方法全部委托给被包的渲染器。
+ */
+private class VorbisSkippingRenderer(
+    private val delegate: Renderer,
+) : Renderer by delegate {
+
+    private val caps = object : RendererCapabilities by delegate.capabilities {
+        override fun supportsFormat(format: Format): Int =
+            if (format.sampleMimeType == MimeTypes.AUDIO_VORBIS) {
+                C.FORMAT_UNSUPPORTED_TYPE
+            } else {
+                delegate.capabilities.supportsFormat(format)
+            }
+    }
+
+    override fun getCapabilities(): RendererCapabilities = caps
 }
